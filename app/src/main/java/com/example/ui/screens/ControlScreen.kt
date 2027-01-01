@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -34,12 +35,14 @@ import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.outlined.AccessibilityNew
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Alarm
+import androidx.compose.material.icons.outlined.AltRoute
 import androidx.compose.material.icons.outlined.ArrowDropDown
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.BatteryChargingFull
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.EditNote
+import androidx.compose.material.icons.outlined.FiberManualRecord
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Save
@@ -47,6 +50,7 @@ import androidx.compose.material.icons.outlined.SportsEsports
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -86,6 +90,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.AdMemoryManager
+import com.example.data.GameRouteMemory
 import com.example.data.GameTarget
 import com.example.data.PreferencesManager
 import com.example.network.GeminiVisionClient
@@ -106,6 +112,10 @@ fun ControlScreen(
     onOpenAddGameDialog: () -> Unit,
     onToggleGame: (GameTarget, Boolean) -> Unit,
     onUpdateGameInstructions: (GameTarget, String) -> Unit,
+    onRecordRoute: (GameTarget) -> Unit,
+    onTestRoute: (GameTarget) -> Unit,
+    onSaveFixedRoute: (GameTarget, String, String) -> String?,
+    onDeleteFixedRoute: (GameTarget) -> Unit,
     onRemoveGame: (GameTarget) -> Unit,
     onLaunchGame: (String) -> Unit,
     onEnableCycle: () -> Unit,
@@ -157,10 +167,15 @@ fun ControlScreen(
 
             DynamicGamesCard(
                 games = state.config.games,
+                gameRoutes = state.gameRoutes,
                 appIcons = state.appIcons,
                 onAddGameClick = onOpenAddGameDialog,
                 onToggleGame = onToggleGame,
                 onUpdateGameInstructions = onUpdateGameInstructions,
+                onRecordRoute = onRecordRoute,
+                onTestRoute = onTestRoute,
+                onSaveFixedRoute = onSaveFixedRoute,
+                onDeleteFixedRoute = onDeleteFixedRoute,
                 onRemoveGame = onRemoveGame,
                 onLaunchGame = onLaunchGame,
             )
@@ -557,15 +572,24 @@ private fun PermissionRow(
 @Composable
 private fun DynamicGamesCard(
     games: List<GameTarget>,
+    gameRoutes: List<GameRouteMemory>,
     appIcons: Map<String, ImageBitmap>,
     onAddGameClick: () -> Unit,
     onToggleGame: (GameTarget, Boolean) -> Unit,
     onUpdateGameInstructions: (GameTarget, String) -> Unit,
+    onRecordRoute: (GameTarget) -> Unit,
+    onTestRoute: (GameTarget) -> Unit,
+    onSaveFixedRoute: (GameTarget, String, String) -> String?,
+    onDeleteFixedRoute: (GameTarget) -> Unit,
     onRemoveGame: (GameTarget) -> Unit,
     onLaunchGame: (String) -> Unit,
 ) {
     val enabledCount = remember(games) { games.count { it.enabled } }
+    val routesByPkg = remember(gameRoutes) {
+        gameRoutes.associateBy { it.packageName.lowercase() }
+    }
     var editingGame by remember { mutableStateOf<GameTarget?>(null) }
+    var editingFixedRouteGame by remember { mutableStateOf<GameTarget?>(null) }
 
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -645,8 +669,11 @@ private fun DynamicGamesCard(
                 games.forEachIndexed { index, game ->
                     GameRowItem(
                         game = game,
+                        route = routesByPkg[game.packageName.lowercase()],
                         icon = appIcons[game.packageName],
                         onToggle = { checked -> onToggleGame(game, checked) },
+                        onTestRoute = { onTestRoute(game) },
+                        onEditFixedRoute = { editingFixedRouteGame = game },
                         onEditRules = { editingGame = game },
                         onLaunch = { onLaunchGame(game.packageName) },
                         onRemove = { onRemoveGame(game) },
@@ -670,18 +697,47 @@ private fun DynamicGamesCard(
             onDismiss = { editingGame = null },
         )
     }
+
+    val routeTarget = editingFixedRouteGame
+    if (routeTarget != null) {
+        FixedRouteEditorDialog(
+            game = routeTarget,
+            route = routesByPkg[routeTarget.packageName.lowercase()],
+            onRecordOverlay = {
+                editingFixedRouteGame = null
+                onRecordRoute(routeTarget)
+            },
+            onSave = { script, adCoords ->
+                val error = onSaveFixedRoute(routeTarget, script, adCoords)
+                if (error == null) editingFixedRouteGame = null
+                error
+            },
+            onDelete = {
+                onDeleteFixedRoute(routeTarget)
+                editingFixedRouteGame = null
+            },
+            onDismiss = { editingFixedRouteGame = null },
+        )
+    }
 }
 
 @Composable
 private fun GameRowItem(
     game: GameTarget,
+    route: GameRouteMemory?,
     icon: ImageBitmap?,
     onToggle: (Boolean) -> Unit,
+    onTestRoute: () -> Unit,
+    onEditFixedRoute: () -> Unit,
     onEditRules: () -> Unit,
     onLaunch: () -> Unit,
     onRemove: () -> Unit,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    val fixedStepsCount = route?.fixedUserRoute?.size ?: 0
+    val adCoordsLabel = route?.adButtonCoords?.takeIf { it.isNotBlank() }
+        ?: route?.adButtonTap?.let { "(${it.x},${it.y})" }.orEmpty()
+
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -743,62 +799,308 @@ private fun GameRowItem(
             )
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            if (game.instructions.isNotBlank()) {
-                Surface(
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
-                    shape = RoundedCornerShape(999.dp),
-                ) {
-                    Text(
-                        text = stringResource(R.string.rules_badge_active),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                    )
+        if (fixedStepsCount > 0 || game.instructions.isNotBlank()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (fixedStepsCount > 0) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.8f),
+                        shape = RoundedCornerShape(999.dp),
+                    ) {
+                        Text(
+                            text = buildString {
+                                append(stringResource(R.string.fixed_route_badge_format, fixedStepsCount))
+                                if (adCoordsLabel.isNotBlank()) {
+                                    append(" · ")
+                                    append(adCoordsLabel)
+                                }
+                            },
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                    }
                 }
-            } else {
-                Spacer(modifier = Modifier.size(1.dp))
-            }
-
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(
-                    onClick = onEditRules,
-                    modifier = Modifier.testTag("game_rules_${game.packageName}"),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.EditNote,
-                        contentDescription = stringResource(R.string.cd_edit_rules),
-                        tint = if (game.instructions.isNotBlank()) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                    )
-                }
-                IconButton(onClick = onLaunch) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
-                        contentDescription = stringResource(R.string.cd_launch_game),
-                        tint = MaterialTheme.colorScheme.secondary,
-                    )
-                }
-                IconButton(
-                    onClick = onRemove,
-                    modifier = Modifier.testTag("game_delete_${game.packageName}"),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Delete,
-                        contentDescription = stringResource(R.string.cd_delete_game),
-                        tint = MaterialTheme.colorScheme.error,
-                    )
+                if (game.instructions.isNotBlank()) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
+                        shape = RoundedCornerShape(999.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.rules_badge_active),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                    }
                 }
             }
         }
+
+        // Dos botones principales visibles: "Ruta fija" y "Probar ruta"
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            FilledTonalButton(
+                onClick = onEditFixedRoute,
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("fixed_route_button_${game.packageName}"),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.AltRoute,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                )
+                Spacer(modifier = Modifier.size(6.dp))
+                Text(
+                    text = if (fixedStepsCount > 0) {
+                        stringResource(R.string.btn_fixed_route_count, fixedStepsCount)
+                    } else {
+                        stringResource(R.string.btn_fixed_route_empty)
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            OutlinedButton(
+                onClick = onTestRoute,
+                enabled = fixedStepsCount > 0,
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier
+                    .weight(0.9f)
+                    .testTag("test_route_button_${game.packageName}"),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.PlayArrow,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                )
+                Spacer(modifier = Modifier.size(4.dp))
+                Text(
+                    text = stringResource(R.string.btn_test_route),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.End,
+        ) {
+            IconButton(
+                onClick = onEditRules,
+                modifier = Modifier.testTag("game_rules_${game.packageName}"),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.EditNote,
+                    contentDescription = stringResource(R.string.cd_edit_rules),
+                    tint = if (game.instructions.isNotBlank()) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                )
+            }
+            IconButton(onClick = onLaunch) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
+                    contentDescription = stringResource(R.string.cd_launch_game),
+                    tint = MaterialTheme.colorScheme.secondary,
+                )
+            }
+            IconButton(
+                onClick = onRemove,
+                modifier = Modifier.testTag("game_delete_${game.packageName}"),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Delete,
+                    contentDescription = stringResource(R.string.cd_delete_game),
+                    tint = MaterialTheme.colorScheme.error,
+                )
+            }
+        }
     }
+}
+
+@Composable
+private fun FixedRouteEditorDialog(
+    game: GameTarget,
+    route: GameRouteMemory?,
+    onRecordOverlay: () -> Unit,
+    onSave: (script: String, adCoords: String) -> String?,
+    onDelete: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val initialScript = remember(route) {
+        route?.fixedUserRoute?.takeIf { it.isNotEmpty() }
+            ?.let { AdMemoryManager.formatRouteScript(it) }
+            .orEmpty()
+    }
+    val initialAdCoords = remember(route) {
+        route?.adButtonCoords?.takeIf { it.isNotBlank() }
+            ?: route?.adButtonTap?.let { "(${it.x},${it.y})" }.orEmpty()
+    }
+    var scriptText by remember(game.packageName) { mutableStateOf(initialScript) }
+    var adCoordsText by remember(game.packageName) { mutableStateOf(initialAdCoords) }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+
+    fun appendStep(token: String) {
+        scriptText = if (scriptText.isBlank()) token else "${scriptText.trim()} -> $token"
+        errorMessage = null
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(text = stringResource(R.string.fixed_route_dialog_title))
+                Text(
+                    text = game.displayName,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.secondary,
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                FilledTonalButton(
+                    onClick = onRecordOverlay,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("record_route_overlay_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.FiberManualRecord,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(modifier = Modifier.size(8.dp))
+                    Text(stringResource(R.string.btn_record_overlay))
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                Text(
+                    text = stringResource(R.string.fixed_route_dialog_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    AssistChip(
+                        onClick = { appendStep("WAIT 15s") },
+                        label = { Text("+ WAIT 15s") },
+                    )
+                    AssistChip(
+                        onClick = { appendStep("BACK") },
+                        label = { Text("+ BACK") },
+                    )
+                    AssistChip(
+                        onClick = { appendStep("TAP(500,500)") },
+                        label = { Text("+ TAP") },
+                    )
+                    AssistChip(
+                        onClick = { appendStep("SWIPE(850,500,150,500)") },
+                        label = { Text("+ SWIPE") },
+                    )
+                }
+
+                OutlinedTextField(
+                    value = scriptText,
+                    onValueChange = {
+                        scriptText = it
+                        errorMessage = null
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(140.dp)
+                        .testTag("fixed_route_script_input"),
+                    label = { Text(stringResource(R.string.fixed_route_script_label)) },
+                    placeholder = { Text(stringResource(R.string.fixed_route_script_placeholder)) },
+                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                    maxLines = 8,
+                )
+
+                OutlinedTextField(
+                    value = adCoordsText,
+                    onValueChange = {
+                        adCoordsText = it
+                        errorMessage = null
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("fixed_route_ad_coords_input"),
+                    singleLine = true,
+                    label = { Text(stringResource(R.string.fixed_route_ad_coords_label)) },
+                    placeholder = { Text(stringResource(R.string.fixed_route_ad_coords_hint)) },
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFontFamily),
+                )
+
+                if (!errorMessage.isNullOrBlank()) {
+                    Text(
+                        text = errorMessage.orEmpty(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+
+                if (route?.fixedUserRoute?.isNotEmpty() == true) {
+                    TextButton(
+                        onClick = onDelete,
+                        modifier = Modifier.testTag("delete_fixed_route_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Delete,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.size(4.dp))
+                        Text(
+                            text = stringResource(R.string.clear_fixed_route),
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { errorMessage = onSave(scriptText, adCoordsText) },
+                modifier = Modifier.testTag("save_fixed_route_button"),
+            ) {
+                Text(stringResource(R.string.save_fixed_route))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.cancel))
+            }
+        },
+    )
 }
 
 @Composable

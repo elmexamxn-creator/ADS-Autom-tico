@@ -182,6 +182,91 @@ class AdAgentViewModel(application: Application) : AndroidViewModel(application)
         refreshMemory()
     }
 
+    fun startRecordingRoute(game: GameTarget) {
+        val app = getApplication<Application>()
+        val service = AdAgentAccessibilityService.instance
+        if (!AdAgentAccessibilityService.isServiceEnabled(app) || service == null) {
+            _uiState.update {
+                it.copy(snackbarMessage = "Activa el Servicio de Accesibilidad antes de grabar una ruta.")
+            }
+            return
+        }
+        val launched = service.startRecordingRoute(game.packageName, game.displayName)
+        if (!launched) {
+            _uiState.update {
+                it.copy(snackbarMessage = "No se pudo abrir ${game.displayName} para grabar la ruta.")
+            }
+        }
+    }
+
+    fun testFixedRoute(game: GameTarget) {
+        val app = getApplication<Application>()
+        val service = AdAgentAccessibilityService.instance
+        if (!AdAgentAccessibilityService.isServiceEnabled(app) || service == null) {
+            _uiState.update {
+                it.copy(snackbarMessage = "Activa el Servicio de Accesibilidad antes de probar la ruta.")
+            }
+            return
+        }
+        val steps = memoryManager.getFixedUserRoute(game.packageName)
+        if (steps.isEmpty()) {
+            _uiState.update {
+                it.copy(snackbarMessage = "Configura o graba una ruta fija primero para ${game.displayName}.")
+            }
+            return
+        }
+        val launched = service.testFixedRoute(game.packageName, game.displayName)
+        _uiState.update {
+            it.copy(
+                snackbarMessage = if (launched) {
+                    "Probando ruta fija de ${game.displayName} (${steps.size} pasos, 0 llamadas IA)…"
+                } else {
+                    "No se pudo abrir ${game.displayName} para probar la ruta."
+                }
+            )
+        }
+    }
+
+    fun saveFixedUserRoute(
+        game: GameTarget,
+        scriptRaw: String,
+        adCoordsRaw: String,
+    ): String? {
+        val parsed = AdMemoryManager.parseRouteScript(scriptRaw)
+        val steps = parsed.getOrElse { err ->
+            return err.message ?: "Sintaxis de ruta inválida."
+        }
+        if (steps.isEmpty()) {
+            return "Agrega al menos un paso en la ruta (ej. WAIT 15s -> BACK -> TAP(144,270))."
+        }
+        val normalizedAdCoords = if (adCoordsRaw.isBlank()) {
+            ""
+        } else {
+            AdMemoryManager.normalizeCoordsInput(adCoordsRaw).ifBlank {
+                return "Coordenadas de \"Ver anuncio\" inválidas. Usa el formato (x,y), ej. (760,420)."
+            }
+        }
+        memoryManager.saveFixedUserRoute(
+            packageName = game.packageName,
+            gameName = game.displayName,
+            steps = steps,
+            adButtonCoords = normalizedAdCoords,
+        )
+        refreshMemory()
+        _uiState.update {
+            it.copy(snackbarMessage = "Ruta fija guardada para ${game.displayName} (${steps.size} pasos)")
+        }
+        return null
+    }
+
+    fun deleteFixedUserRoute(game: GameTarget) {
+        memoryManager.deleteFixedUserRoute(game.packageName)
+        refreshMemory()
+        _uiState.update {
+            it.copy(snackbarMessage = "Ruta fija eliminada de ${game.displayName}")
+        }
+    }
+
     fun removeGame(game: GameTarget) {
         prefsManager.removeGame(game.packageName)
         _uiState.update {

@@ -37,6 +37,7 @@ data class GameRouteMemory(
     val gameName: String,
     val navigationSteps: String,
     val localRouteSteps: List<LocalRouteStep> = emptyList(),
+    val fixedUserRoute: List<LocalRouteStep> = emptyList(),
     val adButtonTap: LocalRouteStep? = null,
     val shopEntryCoords: String,
     val adButtonCoords: String,
@@ -120,6 +121,7 @@ class AdMemoryManager(context: Context) {
                     gameName = obj.optString(KEY_GAME_NAME).ifBlank { pkg.substringAfterLast('.') },
                     navigationSteps = obj.optString(KEY_NAVIGATION_STEPS),
                     localRouteSteps = decodeRouteSteps(obj.optJSONArray(KEY_LOCAL_ROUTE_STEPS)),
+                    fixedUserRoute = decodeRouteSteps(obj.optJSONArray(KEY_FIXED_USER_ROUTE)),
                     adButtonTap = decodeSingleStep(obj.optJSONObject(KEY_AD_BUTTON_TAP)),
                     shopEntryCoords = obj.optString(KEY_SHOP_ENTRY_COORDS),
                     adButtonCoords = obj.optString(KEY_AD_BUTTON_COORDS),
@@ -143,6 +145,88 @@ class AdMemoryManager(context: Context) {
     @Synchronized
     fun getLocalRouteSteps(packageName: String): List<LocalRouteStep> {
         return getGameRoute(packageName)?.localRouteSteps.orEmpty()
+    }
+
+    @Synchronized
+    fun getFixedUserRoute(packageName: String): List<LocalRouteStep> {
+        return getGameRoute(packageName)?.fixedUserRoute.orEmpty()
+    }
+
+    @Synchronized
+    fun getFixedAdButtonCoords(packageName: String): Pair<Int, Int>? {
+        val route = getGameRoute(packageName) ?: return null
+        route.adButtonTap?.let { return it.x.coerceIn(0, 1000) to it.y.coerceIn(0, 1000) }
+        return parseCoords(route.adButtonCoords)
+    }
+
+    @Synchronized
+    fun saveFixedUserRoute(
+        packageName: String,
+        gameName: String,
+        steps: List<LocalRouteStep>,
+        adButtonCoords: String = "",
+    ) {
+        val cleanPkg = packageName.trim()
+        if (cleanPkg.isEmpty()) return
+        val cleanName = gameName.trim().ifEmpty { cleanPkg.substringAfterLast('.') }
+        val root = readRootObject()
+        val routes = getAllGameRoutes().toMutableList()
+        val now = dateFormatter.format(Date())
+        val parsedAdCoords = parseCoords(adButtonCoords)
+        val formattedAdCoords = parsedAdCoords?.let { "(${it.first},${it.second})" }.orEmpty()
+        val adTapStep = parsedAdCoords?.let { (x, y) ->
+            LocalRouteStep(action = "tap", x = x, y = y, delayMs = 3_500L)
+        }
+
+        val idx = routes.indexOfFirst { it.packageName.equals(cleanPkg, ignoreCase = true) }
+        if (idx >= 0) {
+            val existing = routes[idx]
+            routes[idx] = existing.copy(
+                gameName = cleanName,
+                fixedUserRoute = steps,
+                adButtonTap = adTapStep ?: existing.adButtonTap,
+                adButtonCoords = formattedAdCoords.ifBlank { existing.adButtonCoords },
+                lastUpdated = now,
+            )
+        } else {
+            routes.add(
+                GameRouteMemory(
+                    packageName = cleanPkg,
+                    gameName = cleanName,
+                    navigationSteps = formatRouteScript(steps),
+                    localRouteSteps = emptyList(),
+                    fixedUserRoute = steps,
+                    adButtonTap = adTapStep,
+                    shopEntryCoords = "",
+                    adButtonCoords = formattedAdCoords,
+                    successCount = 0,
+                    lastUpdated = now,
+                )
+            )
+        }
+
+        val sortedRoutes = routes.sortedWith(
+            compareByDescending<GameRouteMemory> { it.fixedUserRoute.isNotEmpty() }
+                .thenByDescending { it.successCount }
+                .thenByDescending { it.lastUpdated }
+        )
+        root.put(KEY_GAME_ROUTES, encodeGameRoutes(sortedRoutes))
+        writeRootObject(root)
+    }
+
+    @Synchronized
+    fun deleteFixedUserRoute(packageName: String) {
+        val cleanPkg = packageName.trim()
+        val root = readRootObject()
+        val routes = getAllGameRoutes().map { route ->
+            if (route.packageName.equals(cleanPkg, ignoreCase = true)) {
+                route.copy(fixedUserRoute = emptyList())
+            } else {
+                route
+            }
+        }
+        root.put(KEY_GAME_ROUTES, encodeGameRoutes(routes))
+        writeRootObject(root)
     }
 
     /**
@@ -497,6 +581,7 @@ class AdMemoryManager(context: Context) {
                 put(KEY_GAME_NAME, route.gameName)
                 put(KEY_NAVIGATION_STEPS, route.navigationSteps)
                 put(KEY_LOCAL_ROUTE_STEPS, encodeRouteSteps(route.localRouteSteps))
+                put(KEY_FIXED_USER_ROUTE, encodeRouteSteps(route.fixedUserRoute))
                 if (route.adButtonTap != null) {
                     put(KEY_AD_BUTTON_TAP, encodeSingleStep(route.adButtonTap))
                 }
@@ -531,7 +616,7 @@ class AdMemoryManager(context: Context) {
             y = obj.optInt("y", 0).coerceIn(0, 1000),
             x2 = obj.optInt("x2", 0).coerceIn(0, 1000),
             y2 = obj.optInt("y2", 0).coerceIn(0, 1000),
-            delayMs = obj.optLong("delay_ms", 2_000L).coerceIn(400L, 45_000L),
+            delayMs = obj.optLong("delay_ms", 2_000L).coerceIn(200L, MAX_STEP_DELAY_MS),
         )
     }
 
@@ -565,6 +650,7 @@ class AdMemoryManager(context: Context) {
         const val MEMORY_FILE_NAME = "ads_memory.json"
         const val MAX_SUMMARY_PATTERNS = 10
         const val TRUSTED_SUCCESS_THRESHOLD = 1
+        const val MAX_STEP_DELAY_MS = 120_000L
         private const val MAX_TRAPS_PER_PATTERN = 12
         private const val KEY_LEGACY_MAX_PATTERNS = "max_patterns"
         private const val KEY_PATTERNS = "patterns"
@@ -580,8 +666,90 @@ class AdMemoryManager(context: Context) {
         private const val KEY_GAME_NAME = "game_name"
         private const val KEY_NAVIGATION_STEPS = "navigation_steps"
         private const val KEY_LOCAL_ROUTE_STEPS = "local_route_steps"
+        private const val KEY_FIXED_USER_ROUTE = "fixed_user_route"
         private const val KEY_AD_BUTTON_TAP = "ad_button_tap"
         private const val KEY_SHOP_ENTRY_COORDS = "shop_entry_coords"
         private const val KEY_AD_BUTTON_COORDS = "ad_button_coords"
+
+        fun formatRouteScript(steps: List<LocalRouteStep>): String {
+            return steps.joinToString(" -> ") { step ->
+                when (step.action) {
+                    "wait" -> {
+                        val ms = step.delayMs
+                        if (ms % 1_000L == 0L) "WAIT ${ms / 1_000L}s" else "WAIT ${ms}ms"
+                    }
+                    "back" -> "BACK"
+                    "tap" -> "TAP(${step.x},${step.y})"
+                    "swipe" -> "SWIPE(${step.x},${step.y},${step.x2},${step.y2})"
+                    else -> step.action.uppercase()
+                }
+            }
+        }
+
+        fun parseRouteScript(raw: String): Result<List<LocalRouteStep>> {
+            val cleaned = raw.trim()
+            if (cleaned.isEmpty()) return Result.success(emptyList())
+            val tokens = cleaned
+                .split(Regex("""\s*(?:->|\n|;)\s*"""))
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+
+            val result = ArrayList<LocalRouteStep>(tokens.size)
+            for (token in tokens) {
+                val upper = token.uppercase()
+                when {
+                    upper.startsWith("WAIT") -> {
+                        val arg = token.removePrefix(token.take(4)).trim()
+                            .removePrefix("(").removeSuffix(")").trim().lowercase()
+                        val ms = when {
+                            arg.endsWith("ms") -> arg.removeSuffix("ms").trim().toLongOrNull()
+                            arg.endsWith("s") -> arg.removeSuffix("s").trim().toDoubleOrNull()?.let { (it * 1_000.0).toLong() }
+                            else -> arg.toDoubleOrNull()?.let { (it * 1_000.0).toLong() }
+                        } ?: return Result.failure(IllegalArgumentException("Espera inválida: \"$token\" (ej. WAIT 15s)"))
+                        result.add(LocalRouteStep(action = "wait", delayMs = ms.coerceIn(200L, MAX_STEP_DELAY_MS)))
+                    }
+
+                    upper == "BACK" || upper == "ATRAS" || upper == "ATRÁS" -> {
+                        result.add(LocalRouteStep(action = "back", delayMs = 1_500L))
+                    }
+
+                    upper.startsWith("TAP") -> {
+                        val match = Regex("""^TAP\s*\(?\s*(\d+)\s*,\s*(\d+)\s*\)?$""", RegexOption.IGNORE_CASE)
+                            .find(token)
+                            ?: return Result.failure(IllegalArgumentException("TAP inválido: \"$token\" (ej. TAP(148,270))"))
+                        val x = match.groupValues[1].toInt().coerceIn(0, 1000)
+                        val y = match.groupValues[2].toInt().coerceIn(0, 1000)
+                        result.add(LocalRouteStep(action = "tap", x = x, y = y, delayMs = 1_500L))
+                    }
+
+                    upper.startsWith("SWIPE") -> {
+                        val match = Regex(
+                            """^SWIPE\s*\(?\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)?$""",
+                            RegexOption.IGNORE_CASE
+                        ).find(token)
+                            ?: return Result.failure(
+                                IllegalArgumentException("SWIPE inválido: \"$token\" (ej. SWIPE(850,500,150,500))")
+                            )
+                        val x1 = match.groupValues[1].toInt().coerceIn(0, 1000)
+                        val y1 = match.groupValues[2].toInt().coerceIn(0, 1000)
+                        val x2 = match.groupValues[3].toInt().coerceIn(0, 1000)
+                        val y2 = match.groupValues[4].toInt().coerceIn(0, 1000)
+                        result.add(LocalRouteStep(action = "swipe", x = x1, y = y1, x2 = x2, y2 = y2, delayMs = 1_200L))
+                    }
+
+                    else -> return Result.failure(
+                        IllegalArgumentException("Paso no reconocido: \"$token\". Usa WAIT, BACK, TAP(x,y) o SWIPE(x1,y1,x2,y2).")
+                    )
+                }
+            }
+            return Result.success(result)
+        }
+
+        fun normalizeCoordsInput(raw: String): String {
+            val match = Regex("""^\s*\(?\s*(\d+)\s*,\s*(\d+)\s*\)?\s*$""").find(raw) ?: return ""
+            val x = match.groupValues[1].toIntOrNull()?.coerceIn(0, 1000) ?: return ""
+            val y = match.groupValues[2].toIntOrNull()?.coerceIn(0, 1000) ?: return ""
+            return "($x,$y)"
+        }
     }
 }

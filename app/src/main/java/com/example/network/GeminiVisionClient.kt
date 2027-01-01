@@ -20,6 +20,8 @@ data class VisionDecision(
     val currencyBalance: Int = -1,
     val cooldownActive: Boolean = false,
     val cooldownSecondsRemaining: Int = 0,
+    val isInShopWithAdButton: Boolean = false,
+    val forbiddenScreenDetected: Boolean = false,
     val action: String,
     val x: Int,
     val y: Int,
@@ -174,6 +176,17 @@ class GeminiVisionClient(
                 FASE ACTUAL: VERIFICACIÓN FINAL TRAS EJECUCIÓN LOCAL DEL ANUNCIO (3s de espera).
                 Lee con máxima precisión el saldo numérico final (currency_balance = finalBalance) y compáralo con el saldo inicial ($balanceContext). Si todavía ves un anuncio abierto o un modal oscuro de premio sin cerrar, reporta "ad_playing" o "ad_action_ready" y la acción exacta para cerrarlo. Solo reporta "lobby" o "reward_confirmed" cuando la tienda esté completamente limpia e iluminada.
             """.trimIndent()
+            PHASE_FIXED_ROUTE_VERIFY -> """
+                FASE ACTUAL: VERIFICACIÓN ESTRICTA DE RUTA FIJA (PROHIBIDO IMPROVISAR).
+                El agente acaba de ejecutar exactamente la ruta fija grabada por el usuario.
+                PROHIBICIÓN TOTAL: NO devuelvas "tap" ni "swipe" sobre menús del juego (mapa, inventario, equipamiento, perfil, calendario diario, bonificación de reclutador ni botones de reclamar). Devuelve SIEMPRE "action": "wait".
+                Tu ÚNICA tarea es responder:
+                1) "in_shop_with_ad_button": true ÚNICAMENTE si estás en la tienda limpia frente al botón "Ver anuncio" (disponible o con enfriamiento).
+                2) "forbidden_screen": true y "screen_state": "forbidden_screen" si aparece Inventario, Equipamiento, Bonificación de reclutador, Calendario, mapa principal, perfil, error o modal de reclamar.
+                3) "currency_balance": lee el saldo numérico exacto (initialBalance).
+                4) "cooldown_active" y "cooldown_seconds_remaining": si el botón de anuncio muestra temporizador activo.
+                Si la pantalla sigue cargando ("Million Victories" o "Synchronizing game and player Data..."), usa "screen_state": "loading", "in_shop_with_ad_button": false, "forbidden_screen": false, "action": "wait".
+            """.trimIndent()
             else -> "FASE ACTUAL: EXPLORACIÓN / NAVEGACIÓN GUIADA."
         }
 
@@ -185,7 +198,7 @@ Saldo inicial registrado antes del anuncio: $balanceContext
 ¿Ya se mostró anuncio en este intento?: $sawAd
 
 Analiza la captura adjunta y devuelve EXCLUSIVAMENTE un objeto JSON válido con este esquema exacto:
-{"screen_state":"loading|lobby|ad_playing|ad_action_ready|reward_confirmed|external_app","ad_signature":"nombre_red_o_anuncio","currency_balance":-1,"cooldown_active":false,"cooldown_seconds_remaining":0,"action":"wait|tap|swipe|back","x":0,"y":0,"x2":0,"y2":0,"reason":"breve explicacion en espanol"}
+{"screen_state":"loading|lobby|ad_playing|ad_action_ready|reward_confirmed|external_app|forbidden_screen","ad_signature":"nombre_red_o_anuncio","currency_balance":-1,"cooldown_active":false,"cooldown_seconds_remaining":0,"in_shop_with_ad_button":false,"forbidden_screen":false,"action":"wait|tap|swipe|back","x":0,"y":0,"x2":0,"y2":0,"reason":"breve explicacion en espanol"}
 
 Lectura obligatoria de saldo y enfriamiento:
 - "currency_balance": lee SIEMPRE el saldo numérico de gemas/zafiros/monedas visible en la parte superior del juego (ej. "1 524" -> 1524, "2,030" -> 2030). Si NO es visible en esta pantalla (ej. durante un anuncio), devuelve -1.
@@ -197,12 +210,18 @@ Reglas de coordenadas y acciones:
 - Si "action" es "tap": usa "x" y "y" (deja x2, y2 en 0).
 - Si "action" es "swipe": usa "(x, y)" como inicio y "(x2, y2)" como fin (duración 400ms), por ejemplo x=850, y=500 -> x2=150, y2=500 para deslizar de derecha a izquierda.
 - Si "action" es "wait" o "back": puedes dejar las coordenadas en 0.
-- Identifica la red publicitaria o pantalla en "ad_signature" (ej. "unity_ads", "applovin_max", "admob_video", "ironsource", "tienda_zafiros", "lobby_principal").
+- Identifica la red publicitaria o pantalla en "ad_signature" (ej. "unity_ads", "applovin_max", "admob_video", "ironsource", "tienda_zafiros", "lobby_principal", "inventario_prohibido").
 - Nunca repitas una coordenada o deslizamiento que haya fallado como trampa.
 
-REGLAS ESTRICTAS DE SEGURIDAD Y NAVEGACIÓN:
-- PROHIBIDO tocar ventanas emergentes de "Recompensas diarias" (Calendario), "Bonificación de reclutador" o botones que digan "Reclamar" dentro de esas ventanas. Si aparecen, ciérralas tocando fuera del cuadro modal (ej. x=70, y=120) o con "action": "back".
-- En el mapa principal de Million Lords, busca el botón "+" verde junto a los zafiros arriba a la izquierda (aprox. x=148, y=270), entra a la pestaña "Zafiros" (aprox. x=760, y=65) o haz "swipe" de derecha a izquierda (x=850, y=500 -> x2=150, y2=500) y toca "Ver anuncio".
+REGLAS ESTRICTAS DE PANTALLAS INICIALES Y LISTA BLANCA (MILLION LORDS):
+1. PANTALLA DE CARGA: Si ves el logo "Million Victories" o la barra "Synchronizing game and player Data...", devuelve SIEMPRE "screen_state": "loading" y "action": "wait".
+2. VENTANA DE EVENTO (ej. "Frost Festivities"): Si aparece, ciérrala tocando ÚNICAMENTE la X roja en la esquina superior derecha (x=965, y=75) o con "action": "back".
+3. VENTANA "RECOMPENSAS DIARIAS" (Calendario): ESTÁ TERMINANTEMENTE PROHIBIDO tocar ningún ícono o casilla dentro del calendario. Ciérrala usando "action": "back" (o tocando el margen vacío inferior x=500, y=965).
+4. VENTANA "BONIFICACIÓN DE RECLUTADOR": ESTÁ TERMINANTEMENTE PROHIBIDO tocar el botón verde "Reclamar". Ciérrala usando "action": "back" (o tocando fuera del cuadro morado en x=100, y=500).
+5. MAPA PRINCIPAL: ESTÁ TERMINANTEMENTE PROHIBIDO tocar la esquina superior izquierda del avatar/perfil (x < 125, y < 235). Para entrar a la tienda, toca ÚNICAMENTE el botón "+" verde situado a la derecha del contador de zafiros (x=144, y=270), luego entra a la pestaña "Zafiros" (aprox. x=760, y=65) o haz "swipe" de derecha a izquierda (x=850, y=500 -> x2=150, y2=500) y toca "Ver anuncio".
+6. CORTACIRCUITOS DE INVENTARIO ("forbidden_screen"): Si por cualquier motivo aparece la pantalla de "Inventario" o equipamiento, devuelve EXCLUSIVAMENTE "screen_state": "forbidden_screen", "forbidden_screen": true, "in_shop_with_ad_button": false y "action": "wait" SIN TOCAR NADA.
+
+REGLAS DE CIERRE DE ANUNCIOS Y VERIFICACIÓN DE PREMIO:
 - Para cerrar anuncios en 2 etapas: si ves una flecha de avance (>>, >, ↓, →) o una X en cualquiera de las 4 esquinas, tócala ("screen_state": "ad_action_ready") para verificar después si aparece una segunda X. Nunca salgas del juego ni presiones Recientes mientras haya un anuncio en pantalla.
 - MODAL OSCURO DE PREMIO OBTENIDO: si aparece una ventana emergente o superposición oscura de premio obtenido (como una bolsa que dice "10 zafiros"), NO devuelvas todavía "reward_confirmed". Devuelve "screen_state": "ad_action_ready", "action": "tap", "x": 500, "y": 500 para cerrar esa animación emergente y ver la tienda limpia e iluminada.
 - SOLO devuelve "lobby" (o "reward_confirmed") cuando la tienda esté completamente despejada e iluminada, mostrando el nuevo saldo numérico (currency_balance) y/o el temporizador de enfriamiento activo (ej. "57min 9s" -> cooldown_active: true).
@@ -299,12 +318,16 @@ $knownPatternsSummary
         val obj = JSONObject(jsonSlice)
         val screenState = obj.optString("screen_state", "lobby").trim().lowercase()
             .takeIf { it in VALID_STATES } ?: "lobby"
-        val action = obj.optString("action", "wait").trim().lowercase()
+        val rawAction = obj.optString("action", "wait").trim().lowercase()
             .takeIf { it in VALID_ACTIONS } ?: "wait"
         val signature = obj.optString("ad_signature", "anuncio_desconocido").trim().ifEmpty { "anuncio_desconocido" }
         val balance = parseCurrencyBalance(obj)
         val cooldown = obj.optBoolean("cooldown_active", false)
         val cooldownSeconds = parseCooldownSeconds(obj)
+        val forbiddenScreen = obj.optBoolean("forbidden_screen", false) || screenState == "forbidden_screen"
+        val inShopWithAdButton = if (forbiddenScreen) false else obj.optBoolean("in_shop_with_ad_button", false)
+        // Garantía defensiva: nunca devolver tap/swipe cuando se detecta una pantalla prohibida
+        val action = if (forbiddenScreen) "wait" else rawAction
 
         // Fallback to x1/y1 if model emits legacy keys for swipe start
         val x = if (obj.has("x") && !obj.isNull("x")) {
@@ -329,6 +352,8 @@ $knownPatternsSummary
             put("currency_balance", balance)
             put("cooldown_active", cooldown)
             put("cooldown_seconds_remaining", cooldownSeconds)
+            put("in_shop_with_ad_button", inShopWithAdButton)
+            put("forbidden_screen", forbiddenScreen)
             put("action", action)
             put("x", x)
             put("y", y)
@@ -343,6 +368,8 @@ $knownPatternsSummary
             currencyBalance = balance,
             cooldownActive = cooldown,
             cooldownSecondsRemaining = cooldownSeconds,
+            isInShopWithAdButton = inShopWithAdButton,
+            forbiddenScreenDetected = forbiddenScreen,
             action = action,
             x = x,
             y = y,
@@ -378,6 +405,7 @@ $knownPatternsSummary
         const val PHASE_EXPLORE = "explore"
         const val PHASE_PRE_AD_CHECK = "pre_ad_check"
         const val PHASE_POST_AD_VERIFY = "post_ad_verify"
+        const val PHASE_FIXED_ROUTE_VERIFY = "fixed_route_verify"
         val SUPPORTED_MODELS = listOf(
             "gemini-3.5-flash-lite",
             "gemini-3.5-flash",
@@ -394,6 +422,7 @@ $knownPatternsSummary
             "ad_action_ready",
             "reward_confirmed",
             "external_app",
+            "forbidden_screen",
         )
         private val VALID_ACTIONS = setOf("wait", "tap", "swipe", "back")
     }

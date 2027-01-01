@@ -18,6 +18,9 @@ data class CycleLogEntry(
 data class CycleSnapshot(
     val isRunning: Boolean = false,
     val isAccessibilityConnected: Boolean = false,
+    val isRecordingRoute: Boolean = false,
+    val recordingPackage: String = "",
+    val recordingStepCount: Int = 0,
     val currentStatus: String = "En espera",
     val currentGameLabel: String = "",
     val activeGameIndex: Int = 0,
@@ -42,6 +45,16 @@ object CycleStateHolder {
 
     fun setAccessibilityConnected(connected: Boolean) {
         _state.update { it.copy(isAccessibilityConnected = connected) }
+    }
+
+    fun setRecordingState(recording: Boolean, packageName: String = "", stepCount: Int = 0) {
+        _state.update {
+            it.copy(
+                isRecordingRoute = recording,
+                recordingPackage = if (recording) packageName else "",
+                recordingStepCount = if (recording) stepCount else 0,
+            )
+        }
     }
 
     fun startCycle(status: String, totalGames: Int) {

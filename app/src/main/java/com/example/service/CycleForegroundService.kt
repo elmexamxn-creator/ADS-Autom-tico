@@ -117,6 +117,20 @@ class CycleForegroundService : Service() {
                     onStatusUpdate = { status -> updateNotification(status) },
                 )
 
+                // Si se activó apagado de seguridad por ruta fija desfasada / pantalla prohibida 2 veces,
+                // NO reprogramar alarmas y liberar WakeLocks inmediatamente.
+                if (outcome.safetyShutdown) {
+                    HourlyAlarmReceiver.cancelCycle(this@CycleForegroundService)
+                    accessibilityService.returnHome()
+                    releaseAllWakeLocks()
+                    val safetyMsg = outcome.safetyMessage.ifBlank {
+                        "SEGURIDAD: Ruta fija desfasada o pantalla prohibida detectada 2 veces. Agente apagado para proteger la cuenta."
+                    }
+                    CycleStateHolder.finishCycle(safetyMsg)
+                    postCompletionNotification(safetyMsg)
+                    return@launch
+                }
+
                 // Salida limpia al escritorio + reprogramación exacta + liberación inmediata de WakeLocks
                 accessibilityService.returnHome()
                 val totalCycles = prefs.recordCycleCompleted()

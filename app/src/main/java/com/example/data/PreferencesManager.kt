@@ -178,10 +178,13 @@ class PreferencesManager(context: Context) {
     companion object {
         const val DEFAULT_MODEL_NAME = "gemini-3.5-flash-lite"
         val MILLION_LORDS_PRESET_RULES = """
-            - PROHIBIDO tocar ventanas emergentes de "Recompensas diarias" (Calendario), "Bonificación de reclutador" o botones que digan "Reclamar" dentro de esas ventanas. Si aparecen, ciérralas tocando fuera del cuadro modal (ej. x=70, y=120) o con "action": "back".
-            - En el mapa principal de Million Lords, busca el botón "+" verde junto a los zafiros arriba a la izquierda (aprox. x=148, y=270), entra a la pestaña "Zafiros" (aprox. x=760, y=65) o haz "swipe" de derecha a izquierda (x=850, y=500 -> x2=150, y2=500) y toca "Ver anuncio".
-            - Para cerrar anuncios en 2 etapas: si ves una flecha de avance (>>, >, ↓, →) o una X en cualquiera de las 4 esquinas, tócala ("screen_state": "ad_action_ready") y espera 5s para verificar si aparece una segunda X.
-            - Si aparece el modal oscuro de premio obtenido (bolsa "10 zafiros"), NO devuelvas "reward_confirmed": devuelve "ad_action_ready", "action": "tap" en (500, 500) y espera 3s para verificar la tienda limpia con nuevo saldo o cooldown.
+            - Pantalla de Carga: si ves "Million Victories" o "Synchronizing game and player Data...", devuelve "screen_state": "loading" y "action": "wait".
+            - Ventana de Evento (ej. "Frost Festivities"): ciérrala tocando únicamente la X roja arriba a la derecha (x=965, y=75) o con "action": "back".
+            - "Recompensas diarias" (Calendario): PROHIBIDO tocar casillas. Usa "action": "back" o toca el margen inferior vacío (x=500, y=965).
+            - "Bonificación de reclutador": PROHIBIDO tocar el botón verde "Reclamar". Usa "action": "back" o toca fuera del cuadro morado (x=100, y=500).
+            - Mapa Principal: PROHIBIDO tocar el avatar/perfil (x < 125, y < 235). Toca únicamente el "+" verde junto a los zafiros (x=144, y=270), pestaña "Zafiros" (x=760, y=65) o swipe (850,500 -> 150,500).
+            - Inventario/Equipamiento: devuelve "screen_state": "forbidden_screen" sin tocar nada.
+            - Modal oscuro de premio ("10 zafiros"): toca (500, 500), espera 3s y verifica tienda limpia con nuevo saldo o cooldown.
         """.trimIndent()
 
         private const val PREFS_NAME = "ad_agent_prefs"
