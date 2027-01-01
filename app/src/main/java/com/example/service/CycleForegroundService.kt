@@ -15,6 +15,7 @@ import androidx.core.app.NotificationCompat
 import com.example.MainActivity
 import com.example.R
 import com.example.data.PreferencesManager
+import com.example.receiver.HourlyAlarmReceiver
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -115,8 +116,13 @@ class CycleForegroundService : Service() {
                     onStatusUpdate = { status -> updateNotification(status) },
                 )
 
+                accessibilityService.returnHome()
                 val totalCycles = prefs.recordCycleCompleted()
-                val summary = "Ciclo #$totalCycles completado ($processed/${enabledGames.size} juegos procesados)."
+                HourlyAlarmReceiver.scheduleNextCycle(
+                    this@CycleForegroundService,
+                    HourlyAlarmReceiver.INTERVAL_MINUTES,
+                )
+                val summary = "Ciclo #$totalCycles completado ($processed/${enabledGames.size} juegos). Próxima alarma en 60 min."
                 CycleStateHolder.finishCycle(summary)
                 postCompletionNotification(summary)
             } catch (_: CancellationException) {

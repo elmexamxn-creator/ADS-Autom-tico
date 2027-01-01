@@ -23,7 +23,10 @@ data class CycleSnapshot(
     val activeGameIndex: Int = 0,
     val totalEnabledGames: Int = 0,
     val stepIndex: Int = 0,
-    val maxSteps: Int = 18,
+    val currentBalance: Int = -1,
+    val initialBalance: Int = -1,
+    val sawAd: Boolean = false,
+    val cooldownActive: Boolean = false,
     val latestDecision: VisionDecision? = null,
     val latestScreenshot: Bitmap? = null,
     val recentAttempts: List<String> = emptyList(),
@@ -50,7 +53,10 @@ object CycleStateHolder {
                 activeGameIndex = 0,
                 totalEnabledGames = totalGames,
                 stepIndex = 0,
-                maxSteps = MAX_STEPS_PER_GAME,
+                currentBalance = -1,
+                initialBalance = -1,
+                sawAd = false,
+                cooldownActive = false,
                 latestDecision = null,
                 latestScreenshot = current.latestScreenshot,
                 recentAttempts = emptyList(),
@@ -84,20 +90,28 @@ object CycleStateHolder {
         recentAttempts: List<String>,
         step: Int,
         gameLabel: String,
+        initialBalance: Int,
+        currentBalance: Int,
+        sawAd: Boolean,
     ) {
         _state.update { current ->
             val actionPart = if (decision.action == "swipe") {
-                "swipe(${decision.x1},${decision.y1}->${decision.x2},${decision.y2})"
+                "swipe(${decision.x},${decision.y}->${decision.x2},${decision.y2})"
             } else {
                 "${decision.action}(${decision.x},${decision.y})"
             }
-            val msg = "[$gameLabel #$step] ${decision.screenState} -> $actionPart · ${decision.adSignature}"
+            val balanceTag = if (currentBalance >= 0) " • Saldo:$currentBalance" else ""
+            val msg = "[$gameLabel #$step] ${decision.screenState} -> $actionPart$balanceTag · ${decision.adSignature}"
             val updatedLogs = (current.logs + CycleLogEntry(timeFormat.format(Date()), msg))
                 .takeLast(MAX_LOG_ENTRIES)
             current.copy(
                 currentStatus = decision.reason.ifBlank { msg },
                 currentGameLabel = gameLabel,
                 stepIndex = step,
+                currentBalance = currentBalance,
+                initialBalance = initialBalance,
+                sawAd = sawAd,
+                cooldownActive = decision.cooldownActive,
                 latestScreenshot = screenshot,
                 latestDecision = decision,
                 recentAttempts = recentAttempts.takeLast(3),
@@ -126,6 +140,5 @@ object CycleStateHolder {
         }
     }
 
-    const val MAX_STEPS_PER_GAME = 18
-    private const val MAX_LOG_ENTRIES = 40
+    private const val MAX_LOG_ENTRIES = 50
 }

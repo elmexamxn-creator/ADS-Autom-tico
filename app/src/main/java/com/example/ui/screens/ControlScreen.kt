@@ -1019,9 +1019,11 @@ private fun LiveLogCard(cycleState: CycleSnapshot) {
                     text = stringResource(R.string.live_log_title),
                     style = MaterialTheme.typography.titleMedium,
                 )
-                if (cycleState.stepIndex > 0) {
+                if (cycleState.stepIndex > 0 || cycleState.currentBalance >= 0) {
+                    val balText = if (cycleState.currentBalance >= 0) cycleState.currentBalance.toString() else "—"
+                    val statePrefix = if (cycleState.isRunning) "Ejecutando • " else ""
                     Text(
-                        text = "${cycleState.stepIndex}/${cycleState.maxSteps}",
+                        text = "${statePrefix}Paso ${cycleState.stepIndex} • Saldo: $balText",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.secondary,
                     )

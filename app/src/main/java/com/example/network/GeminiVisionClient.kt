@@ -17,11 +17,11 @@ import kotlin.math.roundToInt
 data class VisionDecision(
     val screenState: String,
     val adSignature: String,
+    val currencyBalance: Int = -1,
+    val cooldownActive: Boolean = false,
     val action: String,
     val x: Int,
     val y: Int,
-    val x1: Int = 0,
-    val y1: Int = 0,
     val x2: Int = 0,
     val y2: Int = 0,
     val reason: String,
@@ -54,6 +54,8 @@ class GeminiVisionClient(
         gameName: String = "",
         gameInstructions: String = "",
         gameRouteSummary: String = "",
+        initialBalance: Int = -1,
+        sawAd: Boolean = false,
     ): VisionResult = withContext(Dispatchers.IO) {
         val cleanKey = apiKey.trim()
         if (cleanKey.isEmpty()) {
@@ -69,6 +71,8 @@ class GeminiVisionClient(
             gameName = gameName,
             gameInstructions = gameInstructions,
             gameRouteSummary = gameRouteSummary,
+            initialBalance = initialBalance,
+            sawAd = sawAd,
         )
         val endpoint = "$BASE_URL_PREFIX$cleanModel:generateContent?key=$cleanKey"
 
@@ -134,6 +138,8 @@ class GeminiVisionClient(
         gameName: String,
         gameInstructions: String,
         gameRouteSummary: String,
+        initialBalance: Int,
+        sawAd: Boolean,
     ): String {
         val attemptsBlock = if (recentAttempts.isEmpty()) {
             "Ninguno en este ciclo."
@@ -153,27 +159,33 @@ class GeminiVisionClient(
             "Sin ruta previa aprendida para este juego."
         }
 
+        val balanceContext = if (initialBalance >= 0) "$initialBalance" else "aún no registrado"
+
         return """
-Eres un analizador visual experto en pantallas de juegos móviles y anuncios recompensados.
+Eres un analizador visual experto en juegos móviles y anuncios recompensados.
 Juego actual: ${gameName.ifBlank { "desconocido" }}
+Saldo inicial registrado antes del anuncio: $balanceContext
+¿Ya se mostró anuncio en este intento?: $sawAd
 
 Analiza la captura adjunta y devuelve EXCLUSIVAMENTE un objeto JSON válido con este esquema exacto:
-{"screen_state":"loading|lobby|ad_playing|ad_action_ready|reward_confirmed|external_app","ad_signature":"nombre_red_o_anuncio","action":"wait|tap|swipe|back","x":0,"y":0,"x1":0,"y1":0,"x2":0,"y2":0,"reason":"breve explicacion en espanol"}
+{"screen_state":"loading|lobby|ad_playing|ad_action_ready|reward_confirmed|external_app","ad_signature":"nombre_red_o_anuncio","currency_balance":-1,"cooldown_active":false,"action":"wait|tap|swipe|back","x":0,"y":0,"x2":0,"y2":0,"reason":"breve explicacion en espanol"}
+
+Lectura obligatoria de saldo y enfriamiento:
+- "currency_balance": lee SIEMPRE el saldo numérico de gemas/zafiros/monedas visible en la parte superior del juego (ej. "1 524" -> 1524, "2,030" -> 2030). Si NO es visible en esta pantalla (ej. durante un anuncio), devuelve -1.
+- "cooldown_active": true si el botón de anuncio muestra un temporizador de enfriamiento encima (ej. "56min 49s", "59:12", "Enfriamiento"); false en caso contrario.
 
 Reglas de coordenadas y acciones:
-- Todas las coordenadas son normalizadas de 0 a 1000 (0,0 esquina superior izquierda; 1000,1000 inferior derecha).
-- Si "action" es "tap": usa "x" y "y" (puedes dejar x1,y1,x2,y2 en 0).
-- Si "action" es "swipe": usa "x1","y1" (inicio) y "x2","y2" (fin) para deslizar listas o tiendas horizontales (por ejemplo, de derecha a izquierda: x1=850, y1=500 -> x2=150, y2=500). Puedes dejar x,y en 0.
-- Si "action" es "wait" o "back": puedes dejar todas las coordenadas en 0.
+- Coordenadas normalizadas de 0 a 1000 (0,0 arriba izquierda; 1000,1000 abajo derecha).
+- Si "action" es "tap": usa "x" y "y" (deja x2, y2 en 0).
+- Si "action" es "swipe": usa "(x, y)" como inicio y "(x2, y2)" como fin (duración 400ms), por ejemplo x=850, y=500 -> x2=150, y2=500 para deslizar de derecha a izquierda.
+- Si "action" es "wait" o "back": puedes dejar las coordenadas en 0.
 - Identifica la red publicitaria o pantalla en "ad_signature" (ej. "unity_ads", "applovin_max", "admob_video", "ironsource", "tienda_zafiros", "lobby_principal").
-- Nunca repitas una coordenada o deslizamiento que ya falló en los intentos recientes.
-- Evita trampas conocidas de la memoria episódica.
+- Nunca repitas una coordenada o deslizamiento que haya fallado como trampa.
 
 REGLAS ESTRICTAS DE SEGURIDAD Y NAVEGACIÓN:
-- PROHIBIDO tocar ventanas emergentes de "Recompensas diarias" (Calendario), "Bonificación de reclutador" o cualquier botón que diga "Reclamar" dentro de esas ventanas no autorizadas.
-- Si aparece una ventana emergente inicial de calendario, recompensa diaria o reclutamiento, ciérrala tocando una zona vacía fuera del cuadro modal (ej. x=70, y=120) o devolviendo "action": "back", sin tocar ningún ítem ni botón verde de reclamar.
-- Una vez en el mapa principal (ej. Million Lords), busca el botón "+" verde junto al contador de zafiros/gemas arriba a la izquierda (aprox. x=148, y=270) para abrir la tienda.
-- Dentro de la tienda, toca la pestaña superior "Zafiros" (aprox. x=760, y=65) o haz "swipe" de derecha a izquierda (x1=850, y1=500 -> x2=150, y2=500) hasta encontrar la tarjeta "Recompensas / Ver anuncio" a la derecha, y tócala.
+- PROHIBIDO tocar ventanas emergentes de "Recompensas diarias" (Calendario), "Bonificación de reclutador" o botones que digan "Reclamar" dentro de esas ventanas. Si aparecen, ciérralas tocando fuera del cuadro modal (ej. x=70, y=120) o con "action": "back".
+- En el mapa principal de Million Lords, busca el botón "+" verde junto a los zafiros arriba a la izquierda (aprox. x=148, y=270), entra a la pestaña "Zafiros" (aprox. x=760, y=65) o haz "swipe" de derecha a izquierda (x=850, y=500 -> x2=150, y2=500) y toca "Ver anuncio".
+- Para cerrar anuncios en 2 etapas: si ves una flecha de avance (>>, >, ↓, →) o una X en cualquiera de las 4 esquinas, tócala ("screen_state": "ad_action_ready") para verificar después si aparece una segunda X. Nunca salgas del juego ni presiones Recientes mientras haya un anuncio en pantalla.
 
 Instrucciones / Reglas específicas del juego:
 $customRulesBlock
@@ -235,6 +247,21 @@ $knownPatternsSummary
         JSONObject(responseBody).optJSONObject("error")?.optString("message")?.takeIf { it.isNotBlank() }
     }.getOrNull()
 
+    private fun parseCurrencyBalance(obj: JSONObject): Int {
+        if (!obj.has("currency_balance") || obj.isNull("currency_balance")) return -1
+        val raw = obj.opt("currency_balance") ?: return -1
+        return when (raw) {
+            is Number -> raw.toInt().let { if (it >= 0) it else -1 }
+            is String -> {
+                val trimmed = raw.trim()
+                if (trimmed == "-1" || trimmed.isEmpty()) return -1
+                val digits = trimmed.replace(Regex("[^0-9]"), "")
+                digits.toIntOrNull() ?: -1
+            }
+            else -> -1
+        }
+    }
+
     private fun parseDecisionJson(rawText: String, compressed: CompressedImage): VisionDecision {
         val stripped = rawText
             .removePrefix("```json")
@@ -255,10 +282,22 @@ $knownPatternsSummary
         val action = obj.optString("action", "wait").trim().lowercase()
             .takeIf { it in VALID_ACTIONS } ?: "wait"
         val signature = obj.optString("ad_signature", "anuncio_desconocido").trim().ifEmpty { "anuncio_desconocido" }
-        val x = obj.optInt("x", 0).coerceIn(0, 1000)
-        val y = obj.optInt("y", 0).coerceIn(0, 1000)
-        val x1 = obj.optInt("x1", 0).coerceIn(0, 1000)
-        val y1 = obj.optInt("y1", 0).coerceIn(0, 1000)
+        val balance = parseCurrencyBalance(obj)
+        val cooldown = obj.optBoolean("cooldown_active", false)
+
+        // Fallback to x1/y1 if model emits legacy keys for swipe start
+        val x = if (obj.has("x") && !obj.isNull("x")) {
+            obj.optInt("x", 0)
+        } else {
+            obj.optInt("x1", 0)
+        }.coerceIn(0, 1000)
+
+        val y = if (obj.has("y") && !obj.isNull("y")) {
+            obj.optInt("y", 0)
+        } else {
+            obj.optInt("y1", 0)
+        }.coerceIn(0, 1000)
+
         val x2 = obj.optInt("x2", 0).coerceIn(0, 1000)
         val y2 = obj.optInt("y2", 0).coerceIn(0, 1000)
         val reason = obj.optString("reason", "Análisis completado.").trim()
@@ -266,27 +305,24 @@ $knownPatternsSummary
         val normalizedJson = JSONObject().apply {
             put("screen_state", screenState)
             put("ad_signature", signature)
+            put("currency_balance", balance)
+            put("cooldown_active", cooldown)
             put("action", action)
-            if (action == "swipe") {
-                put("x1", x1)
-                put("y1", y1)
-                put("x2", x2)
-                put("y2", y2)
-            } else {
-                put("x", x)
-                put("y", y)
-            }
+            put("x", x)
+            put("y", y)
+            put("x2", x2)
+            put("y2", y2)
             put("reason", reason)
         }.toString(2)
 
         return VisionDecision(
             screenState = screenState,
             adSignature = signature,
+            currencyBalance = balance,
+            cooldownActive = cooldown,
             action = action,
             x = x,
             y = y,
-            x1 = x1,
-            y1 = y1,
             x2 = x2,
             y2 = y2,
             reason = reason,

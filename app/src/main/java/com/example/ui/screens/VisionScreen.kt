@@ -125,8 +125,10 @@ fun VisionScreen(
                         )
                     }
 
+                    val balText = if (cycleState.currentBalance >= 0) cycleState.currentBalance.toString() else "—"
+                    val runLabel = if (cycleState.isRunning) "Ejecutando" else "En espera"
                     Text(
-                        text = stringResource(R.string.live_step_format, cycleState.stepIndex, cycleState.maxSteps),
+                        text = stringResource(R.string.live_progress_format, runLabel, cycleState.stepIndex, balText),
                         style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
                         color = MaterialTheme.colorScheme.secondary,
                     )
@@ -299,8 +301,8 @@ private fun LiveScreenshotCard(
                 } else if (decision != null && decision.action == "swipe") {
                     Canvas(modifier = Modifier.fillMaxSize()) {
                         val start = Offset(
-                            x = (decision.x1 / 1000f) * size.width,
-                            y = (decision.y1 / 1000f) * size.height,
+                            x = (decision.x / 1000f) * size.width,
+                            y = (decision.y / 1000f) * size.height,
                         )
                         val end = Offset(
                             x = (decision.x2 / 1000f) * size.width,
@@ -378,14 +380,45 @@ private fun LiveDecisionCard(decision: VisionDecision) {
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                val balLabel = if (decision.currencyBalance >= 0) "${decision.currencyBalance}" else "—"
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f),
+                    shape = RoundedCornerShape(999.dp),
+                ) {
+                    Text(
+                        text = "Saldo: $balLabel",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
+                }
+                if (decision.cooldownActive) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.7f),
+                        shape = RoundedCornerShape(999.dp),
+                    ) {
+                        Text(
+                            text = "Enfriamiento activo",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
                     text = if (decision.action == "swipe") {
                         stringResource(
                             R.string.analysis_swipe_coords,
-                            decision.x1,
-                            decision.y1,
+                            decision.x,
+                            decision.y,
                             decision.x2,
                             decision.y2,
                         )

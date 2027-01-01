@@ -178,9 +178,9 @@ class PreferencesManager(context: Context) {
     companion object {
         const val DEFAULT_MODEL_NAME = "gemini-3.5-flash-lite"
         val MILLION_LORDS_PRESET_RULES = """
-            - PROHIBIDO tocar ventanas emergentes de "Recompensas diarias" (Calendario), "Bonificación de reclutador" o botones de "Reclamar" dentro de esas ventanas. Si aparece una ventana modal inicial de calendario o reclutamiento, ciérrala tocando una zona vacía fuera del cuadro (ej. x=70, y=120) o con "action": "back".
-            - En el mapa principal, toca el botón "+" verde junto al contador de zafiros/gemas arriba a la izquierda (aprox. x=148, y=270) para abrir la tienda.
-            - Dentro de la tienda, toca la pestaña superior "Zafiros" (aprox. x=760, y=65) o haz "swipe" de derecha a izquierda (x1=850, y1=500 -> x2=150, y2=500) hasta encontrar la tarjeta "Recompensas / Ver anuncio" a la derecha, y tócala.
+            - PROHIBIDO tocar ventanas emergentes de "Recompensas diarias" (Calendario), "Bonificación de reclutador" o botones que digan "Reclamar" dentro de esas ventanas. Si aparecen, ciérralas tocando fuera del cuadro modal (ej. x=70, y=120) o con "action": "back".
+            - En el mapa principal de Million Lords, busca el botón "+" verde junto a los zafiros arriba a la izquierda (aprox. x=148, y=270), entra a la pestaña "Zafiros" (aprox. x=760, y=65) o haz "swipe" de derecha a izquierda (x=850, y=500 -> x2=150, y2=500) y toca "Ver anuncio".
+            - Para cerrar anuncios en 2 etapas: si ves una flecha de avance (>>, >, ↓, →) o una X en cualquiera de las 4 esquinas, tócala ("screen_state": "ad_action_ready") y espera 5s para verificar si aparece una segunda X.
         """.trimIndent()
 
         private const val PREFS_NAME = "ad_agent_prefs"

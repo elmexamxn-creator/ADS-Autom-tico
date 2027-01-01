@@ -107,7 +107,7 @@
     <string name="cd_toggle_api_key">Mostrar u ocultar API Key</string>
     <string name="live_service_on">Servicio conectado</string>
     <string name="live_service_off">Servicio desconectado</string>
-    <string name="live_step_format">Paso %1$d / %2$d</string>
+    <string name="live_progress_format">%1$s • Paso %2$d • Saldo: %3$s</string>
 
     <!-- Memory Screen -->
     <string name="memory_title">Memoria episódica</string>
