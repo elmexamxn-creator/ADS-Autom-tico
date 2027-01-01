@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -21,6 +22,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -28,13 +30,17 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.FiberManualRecord
+import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.ImageSearch
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
+import androidx.compose.material.icons.outlined.LayersClear
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Swipe
@@ -72,6 +78,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
@@ -82,6 +89,12 @@ import com.example.data.LocalRouteStep
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import kotlin.math.roundToInt
 
+/**
+ * Editor visual de scripts inspirado en Image Clicker:
+ * - Lista ordenada con miniaturas PNG recortadas, coordenadas y botones ▶ / ⚙ / 🗑 por fila.
+ * - Barra inferior con borde lima (nombre del perfil, Ajustes y Guardar).
+ * - Cuadrícula visual de 7 tipos de acción con íconos circulares con borde lima.
+ */
 @Composable
 fun RouteEditorScreen(
     game: GameTarget,
@@ -106,7 +119,7 @@ fun RouteEditorScreen(
     var adCoordsInput by remember(game.packageName, initialAdCoords) { mutableStateOf(initialAdCoords) }
     var adCoordsError by remember { mutableStateOf<String?>(null) }
     var configuringIndex by remember { mutableStateOf<Int?>(null) }
-    var showAddActionDialog by remember { mutableStateOf(false) }
+    var showActionGrid by remember { mutableStateOf(true) }
     var showScriptDialog by remember { mutableStateOf(false) }
     var showClearConfirm by remember { mutableStateOf(false) }
 
@@ -118,7 +131,7 @@ fun RouteEditorScreen(
 
     fun persistSteps(newSteps: List<LocalRouteStep>) {
         steps = newSteps
-        onSaveSteps(newSteps, adCoordsInput)
+        adCoordsError = onSaveSteps(newSteps, adCoordsInput)
     }
 
     Box(
@@ -132,7 +145,7 @@ fun RouteEditorScreen(
                 .widthIn(max = 680.dp)
                 .fillMaxSize(),
         ) {
-            // Cabecera del editor visual
+            // Cabecera compacta "Actions in Script"
             Surface(
                 color = MaterialTheme.colorScheme.surface,
                 modifier = Modifier.fillMaxWidth(),
@@ -156,15 +169,15 @@ fun RouteEditorScreen(
                         }
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = game.displayName,
-                                style = MaterialTheme.typography.titleMedium,
+                                text = stringResource(R.string.editor_actions_header),
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
-                                text = stringResource(R.string.route_editor_subtitle, steps.size),
+                                text = "${game.displayName} · ${steps.size} pasos",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.secondary,
+                                color = MaterialTheme.colorScheme.primary,
                             )
                         }
                         IconButton(
@@ -228,6 +241,7 @@ fun RouteEditorScreen(
                             Icon(
                                 imageVector = Icons.Filled.PlayArrow,
                                 contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.size(16.dp),
                             )
                             Spacer(modifier = Modifier.size(4.dp))
@@ -242,26 +256,26 @@ fun RouteEditorScreen(
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
-            // Lista editable estilo script
+            // Lista de acciones del script
             LazyColumn(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth(),
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 item(key = "ad_coords_card") {
-                    Card(
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        shape = RoundedCornerShape(16.dp),
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface,
+                        shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(16.dp)),
+                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(14.dp)),
                     ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
@@ -282,9 +296,7 @@ fun RouteEditorScreen(
                                 supportingText = adCoordsError?.let { err -> { Text(err) } },
                             )
                             FilledTonalButton(
-                                onClick = {
-                                    adCoordsError = onSaveSteps(steps, adCoordsInput)
-                                },
+                                onClick = { adCoordsError = onSaveSteps(steps, adCoordsInput) },
                                 shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier.testTag("route_editor_save_ad_coords_button"),
                             ) {
@@ -306,16 +318,25 @@ fun RouteEditorScreen(
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(24.dp),
+                                    .padding(22.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.ImageSearch,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(34.dp),
-                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .clip(CircleShape)
+                                        .border(1.5.dp, MaterialTheme.colorScheme.primary, CircleShape)
+                                        .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.ImageSearch,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(24.dp),
+                                    )
+                                }
                                 Text(
                                     text = stringResource(R.string.route_editor_empty_title),
                                     style = MaterialTheme.typography.titleSmall,
@@ -324,6 +345,7 @@ fun RouteEditorScreen(
                                     text = stringResource(R.string.route_editor_empty_body),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center,
                                 )
                             }
                         }
@@ -369,26 +391,151 @@ fun RouteEditorScreen(
                 }
             }
 
-            // Botón inferior "+ Nueva Acción"
+            // Barra inferior con borde lima estilo Image Clicker + cuadrícula desplegable de 7 acciones
             Surface(
                 color = MaterialTheme.colorScheme.surface,
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                Column(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Button(
-                        onClick = { showAddActionDialog = true },
-                        shape = RoundedCornerShape(14.dp),
+                    // Pill lime-outlined: Nombre | + Nueva Acción | Guardar
+                    Surface(
+                        color = MaterialTheme.colorScheme.background,
+                        shape = RoundedCornerShape(999.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .testTag("route_editor_add_action_button"),
+                            .border(1.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(999.dp)),
                     ) {
-                        Icon(imageVector = Icons.Filled.Add, contentDescription = null)
-                        Spacer(modifier = Modifier.size(6.dp))
-                        Text(text = stringResource(R.string.btn_new_action))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 16.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = game.displayName,
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+
+                            FilledTonalButton(
+                                onClick = { showActionGrid = !showActionGrid },
+                                shape = RoundedCornerShape(999.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier.testTag("route_editor_add_action_button"),
+                            ) {
+                                Icon(
+                                    imageVector = if (showActionGrid) Icons.Outlined.Close else Icons.Filled.Add,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(modifier = Modifier.size(4.dp))
+                                Text(
+                                    text = stringResource(R.string.btn_new_action_short),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 1,
+                                )
+                            }
+
+                            Button(
+                                onClick = {
+                                    adCoordsError = onSaveSteps(steps, adCoordsInput)
+                                    if (adCoordsError == null) onBack()
+                                },
+                                shape = RoundedCornerShape(999.dp),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                modifier = Modifier.testTag("route_editor_save_all_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Check,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(modifier = Modifier.size(4.dp))
+                                Text(
+                                    text = stringResource(R.string.btn_save_short),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+
+                    // Cuadrícula visual de las 7 acciones (Image Clicker style)
+                    AnimatedVisibility(visible = showActionGrid) {
+                        ActionPaletteGrid(
+                            onSelectAction = { actionType ->
+                                when (actionType) {
+                                    "find_image" -> onRecordLive()
+                                    "tap" -> {
+                                        val updated = steps + LocalRouteStep(
+                                            action = "tap",
+                                            x = 500,
+                                            y = 500,
+                                            delayMs = game.defaultDelayMs,
+                                            label = "Clic único",
+                                        )
+                                        persistSteps(updated)
+                                        configuringIndex = updated.lastIndex
+                                    }
+                                    "swipe" -> {
+                                        val updated = steps + LocalRouteStep(
+                                            action = "swipe",
+                                            x = 850,
+                                            y = 500,
+                                            x2 = 150,
+                                            y2 = 500,
+                                            delayMs = 1_200L,
+                                            label = "Deslizar (Swipe)",
+                                        )
+                                        persistSteps(updated)
+                                        configuringIndex = updated.lastIndex
+                                    }
+                                    "wait" -> {
+                                        val updated = steps + LocalRouteStep(
+                                            action = "wait",
+                                            delayMs = 5_000L,
+                                            label = "Retardo 5s",
+                                        )
+                                        persistSteps(updated)
+                                        configuringIndex = updated.lastIndex
+                                    }
+                                    "back" -> {
+                                        persistSteps(
+                                            steps + LocalRouteStep(
+                                                action = "back",
+                                                delayMs = game.defaultDelayMs,
+                                                label = "Atrás global (BACK)",
+                                            )
+                                        )
+                                    }
+                                    "home" -> {
+                                        persistSteps(
+                                            steps + LocalRouteStep(
+                                                action = "home",
+                                                delayMs = 1_200L,
+                                                label = "Inicio global (HOME)",
+                                            )
+                                        )
+                                    }
+                                    "recent_close" -> {
+                                        persistSteps(
+                                            steps + LocalRouteStep(
+                                                action = "recent_close",
+                                                delayMs = 1_000L,
+                                                label = "App reciente (Cerrar)",
+                                            )
+                                        )
+                                    }
+                                }
+                            },
+                        )
                     }
                 }
             }
@@ -407,22 +554,6 @@ fun RouteEditorScreen(
                 configuringIndex = null
             },
             onDismiss = { configuringIndex = null },
-        )
-    }
-
-    if (showAddActionDialog) {
-        AddActionDialog(
-            onRecordImageLive = {
-                showAddActionDialog = false
-                onRecordLive()
-            },
-            onAddStep = { newStep ->
-                val updated = steps + newStep
-                persistSteps(updated)
-                showAddActionDialog = false
-                configuringIndex = updated.lastIndex
-            },
-            onDismiss = { showAddActionDialog = false },
         )
     }
 
@@ -469,6 +600,114 @@ fun RouteEditorScreen(
     }
 }
 
+private data class PaletteActionItem(
+    val id: String,
+    val label: String,
+    val icon: ImageVector,
+    val highlighted: Boolean = false,
+)
+
+@Composable
+private fun ActionPaletteGrid(
+    onSelectAction: (String) -> Unit,
+) {
+    val actions = listOf(
+        PaletteActionItem("tap", stringResource(R.string.grid_action_tap), Icons.Outlined.TouchApp),
+        PaletteActionItem("find_image", stringResource(R.string.grid_action_image), Icons.Outlined.ImageSearch, highlighted = true),
+        PaletteActionItem("swipe", stringResource(R.string.grid_action_swipe), Icons.Outlined.Swipe),
+        PaletteActionItem("wait", stringResource(R.string.grid_action_delay), Icons.Outlined.Schedule),
+        PaletteActionItem("back", stringResource(R.string.grid_action_back), Icons.AutoMirrored.Outlined.Undo),
+        PaletteActionItem("home", stringResource(R.string.grid_action_home), Icons.Outlined.Home),
+        PaletteActionItem("recent_close", stringResource(R.string.grid_action_recent), Icons.Outlined.LayersClear),
+    )
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            text = stringResource(R.string.select_action_label),
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 4.dp),
+        )
+        // Fila 1 (4 ítems)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            actions.take(4).forEach { item ->
+                PaletteActionTile(
+                    item = item,
+                    onClick = { onSelectAction(item.id) },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+        // Fila 2 (3 ítems + espaciador equilibrado)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            actions.drop(4).forEach { item ->
+                PaletteActionTile(
+                    item = item,
+                    onClick = { onSelectAction(item.id) },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            Spacer(modifier = Modifier.weight(1f))
+        }
+    }
+}
+
+@Composable
+private fun PaletteActionTile(
+    item: PaletteActionItem,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        shape = RoundedCornerShape(14.dp),
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .border(
+                width = if (item.highlighted) 1.5.dp else 1.dp,
+                color = if (item.highlighted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                shape = RoundedCornerShape(14.dp),
+            )
+            .clickable(onClick = onClick)
+            .testTag("palette_action_${item.id}"),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .border(1.2.dp, MaterialTheme.colorScheme.primary, CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = item.icon,
+                    contentDescription = item.label,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            Text(
+                text = item.label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
 @Composable
 private fun VisualStepCard(
     index: Int,
@@ -486,6 +725,8 @@ private fun VisualStepCard(
         "tap" -> stringResource(R.string.step_type_tap, step.x, step.y)
         "swipe" -> stringResource(R.string.step_type_swipe)
         "back" -> stringResource(R.string.step_type_back)
+        "home" -> stringResource(R.string.step_type_home)
+        "recent_close" -> stringResource(R.string.step_type_recent_close)
         "wait" -> stringResource(R.string.step_type_wait)
         else -> step.action.uppercase()
     }
@@ -494,16 +735,20 @@ private fun VisualStepCard(
         "tap" -> Icons.Outlined.TouchApp
         "swipe" -> Icons.Outlined.Swipe
         "back" -> Icons.AutoMirrored.Outlined.Undo
+        "home" -> Icons.Outlined.Home
+        "recent_close" -> Icons.Outlined.LayersClear
         else -> Icons.Outlined.Schedule
     }
     val friendlyName = step.label.ifBlank { actionTitle }
     val detailLine = when (step.action) {
-        "find_image" -> "Centro (${step.x}, ${step.y}) · Similitud ≥${step.similarityPercent}%"
-        "tap" -> "Toque (${step.x}, ${step.y}) · Espera ${formatDelay(step.delayMs)}"
-        "swipe" -> "(${step.x},${step.y}) → (${step.x2},${step.y2}) · Espera ${formatDelay(step.delayMs)}"
-        "back" -> "GLOBAL_ACTION_BACK · Espera ${formatDelay(step.delayMs)}"
-        "wait" -> "Pausa fija de ${formatDelay(step.delayMs)}"
-        else -> "Espera ${formatDelay(step.delayMs)}"
+        "find_image" -> "(${step.x},${step.y}) · ≥${step.similarityPercent}%"
+        "tap" -> "X:${step.x} Y:${step.y} · ${formatDelay(step.delayMs)}"
+        "swipe" -> "(${step.x},${step.y})→(${step.x2},${step.y2}) · ${formatDelay(step.delayMs)}"
+        "back" -> "GLOBAL_ACTION_BACK · ${formatDelay(step.delayMs)}"
+        "home" -> "GLOBAL_ACTION_HOME · ${formatDelay(step.delayMs)}"
+        "recent_close" -> "Recientes + Swipe arriba"
+        "wait" -> "Retardo ${formatDelay(step.delayMs)}"
+        else -> formatDelay(step.delayMs)
     }
 
     val thumbnailBitmap = remember(step.imagePath) {
@@ -516,70 +761,69 @@ private fun VisualStepCard(
 
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(16.dp),
         modifier = Modifier
             .fillMaxWidth()
             .border(
                 width = 1.dp,
                 color = if (step.action == "find_image") {
-                    MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                    MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
                 } else {
                     MaterialTheme.colorScheme.outlineVariant
                 },
-                shape = RoundedCornerShape(18.dp),
+                shape = RoundedCornerShape(16.dp),
             ),
     ) {
         Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                // Número de paso
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceContainer,
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.size(34.dp),
+                    shape = CircleShape,
+                    modifier = Modifier.size(30.dp),
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Text(
                             text = "${index + 1}",
-                            style = MaterialTheme.typography.titleSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                            style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFontFamily),
                             color = MaterialTheme.colorScheme.primary,
                             fontWeight = FontWeight.Bold,
                         )
                     }
                 }
 
-                // Miniatura PNG para Buscar Imagen o ícono de tipo
                 if (thumbnailBitmap != null) {
                     Image(
                         bitmap = thumbnailBitmap,
                         contentDescription = stringResource(R.string.cd_step_thumbnail),
                         contentScale = ContentScale.Fit,
                         modifier = Modifier
-                            .size(52.dp)
+                            .size(50.dp)
                             .clip(RoundedCornerShape(10.dp))
                             .background(MaterialTheme.colorScheme.background)
-                            .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f), RoundedCornerShape(10.dp)),
+                            .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f), RoundedCornerShape(10.dp)),
                     )
                 } else {
-                    Surface(
-                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f),
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.size(44.dp),
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .border(1.2.dp, MaterialTheme.colorScheme.primary, CircleShape)
+                            .background(MaterialTheme.colorScheme.background),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = actionIcon,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.secondary,
-                                modifier = Modifier.size(22.dp),
-                            )
-                        }
+                        Icon(
+                            imageVector = actionIcon,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp),
+                        )
                     }
                 }
 
@@ -595,12 +839,6 @@ private fun VisualStepCard(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = actionTitle,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                        maxLines = 1,
-                    )
-                    Text(
                         text = detailLine,
                         style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFontFamily),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -610,9 +848,9 @@ private fun VisualStepCard(
                     if (step.action == "find_image") {
                         Surface(
                             color = if (step.optionalSkip) {
-                                MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.7f)
+                                MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.8f)
                             } else {
-                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.8f)
                             },
                             shape = RoundedCornerShape(999.dp),
                         ) {
@@ -635,9 +873,8 @@ private fun VisualStepCard(
                 }
             }
 
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
 
-            // Controles de fila: Subir/Bajar + ▶ Probar + ⚙ Configurar + 🗑 Eliminar (todos >= 48.dp)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -652,6 +889,7 @@ private fun VisualStepCard(
                         Icon(
                             imageVector = Icons.Outlined.KeyboardArrowUp,
                             contentDescription = stringResource(R.string.cd_move_up),
+                            modifier = Modifier.size(20.dp),
                         )
                     }
                     IconButton(
@@ -662,21 +900,12 @@ private fun VisualStepCard(
                         Icon(
                             imageVector = Icons.Outlined.KeyboardArrowDown,
                             contentDescription = stringResource(R.string.cd_move_down),
+                            modifier = Modifier.size(20.dp),
                         )
                     }
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(
-                        onClick = onTest,
-                        modifier = Modifier.testTag("step_test_$index"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.PlayArrow,
-                            contentDescription = stringResource(R.string.cd_test_step),
-                            tint = MaterialTheme.colorScheme.secondary,
-                        )
-                    }
                     IconButton(
                         onClick = onConfigure,
                         modifier = Modifier.testTag("step_config_$index"),
@@ -684,7 +913,8 @@ private fun VisualStepCard(
                         Icon(
                             imageVector = Icons.Outlined.Settings,
                             contentDescription = stringResource(R.string.cd_configure_step),
-                            tint = MaterialTheme.colorScheme.primary,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp),
                         )
                     }
                     IconButton(
@@ -695,6 +925,18 @@ private fun VisualStepCard(
                             imageVector = Icons.Outlined.Delete,
                             contentDescription = stringResource(R.string.cd_delete_step),
                             tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                    IconButton(
+                        onClick = onTest,
+                        modifier = Modifier.testTag("step_test_$index"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.PlayArrow,
+                            contentDescription = stringResource(R.string.cd_test_step),
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(22.dp),
                         )
                     }
                 }
@@ -760,7 +1002,7 @@ private fun StepConfigDialog(
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(MaterialTheme.colorScheme.background)
-                                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
+                                .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
                                 .padding(10.dp),
                             contentAlignment = Alignment.Center,
                         ) {
@@ -924,108 +1166,6 @@ private fun StepConfigDialog(
             }
         },
     )
-}
-
-@Composable
-private fun AddActionDialog(
-    onRecordImageLive: () -> Unit,
-    onAddStep: (LocalRouteStep) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.add_action_dialog_title)) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                ActionChoiceRow(
-                    icon = Icons.Outlined.ImageSearch,
-                    title = stringResource(R.string.step_type_find_image),
-                    subtitle = stringResource(R.string.add_action_find_image_desc),
-                    onClick = onRecordImageLive,
-                )
-                ActionChoiceRow(
-                    icon = Icons.Outlined.TouchApp,
-                    title = stringResource(R.string.add_action_tap_title),
-                    subtitle = "Coordenadas manuales (0-1000)",
-                    onClick = {
-                        onAddStep(LocalRouteStep(action = "tap", x = 500, y = 500, delayMs = 1_500L, label = "Toque manual"))
-                    },
-                )
-                ActionChoiceRow(
-                    icon = Icons.Outlined.Swipe,
-                    title = stringResource(R.string.step_type_swipe),
-                    subtitle = "Deslizar entre dos puntos",
-                    onClick = {
-                        onAddStep(
-                            LocalRouteStep(
-                                action = "swipe",
-                                x = 850,
-                                y = 500,
-                                x2 = 150,
-                                y2 = 500,
-                                delayMs = 1_200L,
-                                label = "Deslizar",
-                            )
-                        )
-                    },
-                )
-                ActionChoiceRow(
-                    icon = Icons.AutoMirrored.Outlined.Undo,
-                    title = stringResource(R.string.step_type_back),
-                    subtitle = "Cerrar ventana o volver atrás",
-                    onClick = {
-                        onAddStep(LocalRouteStep(action = "back", delayMs = 1_500L, label = "Atrás (BACK)"))
-                    },
-                )
-                ActionChoiceRow(
-                    icon = Icons.Outlined.Schedule,
-                    title = stringResource(R.string.step_type_wait),
-                    subtitle = "Esperar unos segundos",
-                    onClick = {
-                        onAddStep(LocalRouteStep(action = "wait", delayMs = 5_000L, label = "Esperar 5s"))
-                    },
-                )
-            }
-        },
-        confirmButton = {},
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.cancel))
-            }
-        },
-    )
-}
-
-@Composable
-private fun ActionChoiceRow(
-    icon: ImageVector,
-    title: String,
-    subtitle: String,
-    onClick: () -> Unit,
-) {
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        shape = RoundedCornerShape(12.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick),
-    ) {
-        Row(
-            modifier = Modifier.padding(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Icon(imageVector = icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-            Column(modifier = Modifier.weight(1f)) {
-                Text(text = title, style = MaterialTheme.typography.titleSmall)
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-    }
 }
 
 @Composable

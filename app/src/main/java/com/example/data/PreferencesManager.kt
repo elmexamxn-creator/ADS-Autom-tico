@@ -10,6 +10,8 @@ data class GameTarget(
     val displayName: String,
     val enabled: Boolean = true,
     val instructions: String = "",
+    val repeatCount: Int = 1,
+    val defaultDelayMs: Long = 1_500L,
 )
 
 data class AgentConfig(
@@ -85,12 +87,16 @@ class PreferencesManager(context: Context) {
                     val name = obj.optString(FIELD_NAME).trim().ifEmpty { pkg.substringAfterLast('.') }
                     val enabled = obj.optBoolean(FIELD_ENABLED, true)
                     val instructions = obj.optString(FIELD_INSTRUCTIONS, "").trim()
+                    val repeatCount = obj.optInt(FIELD_REPEAT_COUNT, 1).coerceIn(1, 50)
+                    val defaultDelayMs = obj.optLong(FIELD_DEFAULT_DELAY_MS, 1_500L).coerceIn(200L, 60_000L)
                     add(
                         GameTarget(
                             packageName = pkg,
                             displayName = name,
                             enabled = enabled,
                             instructions = instructions,
+                            repeatCount = repeatCount,
+                            defaultDelayMs = defaultDelayMs,
                         )
                     )
                 }
@@ -106,6 +112,8 @@ class PreferencesManager(context: Context) {
                 put(FIELD_NAME, game.displayName.trim().ifEmpty { game.packageName.substringAfterLast('.') })
                 put(FIELD_ENABLED, game.enabled)
                 put(FIELD_INSTRUCTIONS, game.instructions.trim())
+                put(FIELD_REPEAT_COUNT, game.repeatCount.coerceIn(1, 50))
+                put(FIELD_DEFAULT_DELAY_MS, game.defaultDelayMs.coerceIn(200L, 60_000L))
             }
             array.put(obj)
         }
@@ -147,6 +155,26 @@ class PreferencesManager(context: Context) {
         val updated = loadGames().map { game ->
             if (game.packageName.equals(packageName, ignoreCase = true)) {
                 game.copy(instructions = instructions.trim())
+            } else {
+                game
+            }
+        }
+        saveGames(updated)
+    }
+
+    fun updateGameProfileSettings(
+        packageName: String,
+        repeatCount: Int,
+        defaultDelayMs: Long,
+        instructions: String,
+    ) {
+        val updated = loadGames().map { game ->
+            if (game.packageName.equals(packageName, ignoreCase = true)) {
+                game.copy(
+                    repeatCount = repeatCount.coerceIn(1, 50),
+                    defaultDelayMs = defaultDelayMs.coerceIn(200L, 60_000L),
+                    instructions = instructions.trim(),
+                )
             } else {
                 game
             }
@@ -213,5 +241,7 @@ class PreferencesManager(context: Context) {
         private const val FIELD_NAME = "display_name"
         private const val FIELD_ENABLED = "enabled"
         private const val FIELD_INSTRUCTIONS = "instructions"
+        private const val FIELD_REPEAT_COUNT = "repeat_count"
+        private const val FIELD_DEFAULT_DELAY_MS = "default_delay_ms"
     }
 }

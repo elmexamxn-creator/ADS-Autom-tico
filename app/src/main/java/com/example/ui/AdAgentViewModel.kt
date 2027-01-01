@@ -181,6 +181,26 @@ class AdAgentViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun updateGameProfileSettings(
+        game: GameTarget,
+        repeatCount: Int,
+        defaultDelayMs: Long,
+        instructions: String,
+    ) {
+        prefsManager.updateGameProfileSettings(
+            packageName = game.packageName,
+            repeatCount = repeatCount,
+            defaultDelayMs = defaultDelayMs,
+            instructions = instructions,
+        )
+        _uiState.update {
+            it.copy(
+                config = prefsManager.loadConfig(),
+                snackbarMessage = "Ajustes guardados para ${game.displayName} (x$repeatCount)",
+            )
+        }
+    }
+
     fun deleteGameRoute(packageName: String) {
         memoryManager.deleteGameRoute(packageName)
         refreshMemory()

@@ -759,6 +759,8 @@ class AdMemoryManager(context: Context) {
                         if (ms % 1_000L == 0L) "WAIT ${ms / 1_000L}s" else "WAIT ${ms}ms"
                     }
                     "back" -> "BACK"
+                    "home" -> "HOME"
+                    "recent_close" -> "RECENT_CLOSE"
                     "tap" -> "TAP(${step.x},${step.y})"
                     "swipe" -> "SWIPE(${step.x},${step.y},${step.x2},${step.y2})"
                     "find_image" -> {
@@ -798,6 +800,14 @@ class AdMemoryManager(context: Context) {
                         result.add(LocalRouteStep(action = "back", delayMs = 1_500L))
                     }
 
+                    upper == "HOME" || upper == "INICIO" -> {
+                        result.add(LocalRouteStep(action = "home", delayMs = 1_200L, label = "Inicio global (HOME)"))
+                    }
+
+                    upper == "RECENT_CLOSE" || upper == "RECENTS" || upper == "RECIENTE" -> {
+                        result.add(LocalRouteStep(action = "recent_close", delayMs = 1_000L, label = "App reciente (Cerrar)"))
+                    }
+
                     upper.startsWith("TAP") -> {
                         val match = Regex("""^TAP\s*\(?\s*(\d+)\s*,\s*(\d+)\s*\)?$""", RegexOption.IGNORE_CASE)
                             .find(token)
@@ -823,7 +833,7 @@ class AdMemoryManager(context: Context) {
                     }
 
                     else -> return Result.failure(
-                        IllegalArgumentException("Paso no reconocido: \"$token\". Usa WAIT, BACK, TAP(x,y) o SWIPE(x1,y1,x2,y2).")
+                        IllegalArgumentException("Paso no reconocido: \"$token\". Usa WAIT, BACK, HOME, RECENT_CLOSE, TAP(x,y) o SWIPE(x1,y1,x2,y2).")
                     )
                 }
             }

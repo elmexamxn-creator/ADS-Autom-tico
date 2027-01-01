@@ -23,6 +23,7 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import com.example.data.AdMemoryManager
 import com.example.data.LocalRouteStep
@@ -33,18 +34,19 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * Barra flotante arrastrable (TYPE_ACCESSIBILITY_OVERLAY) para grabar scripts visuales:
- * - "Buscar Imagen": captura pantalla, permite dibujar/ajustar un recuadro sobre el botón exacto
- *   y guarda la miniatura PNG + sus coordenadas centrales.
- * - "Toque / Swipe": activa o pausa la captura de toques y deslizamientos.
- * - "Atrás (BACK)": registra y ejecuta GLOBAL_ACTION_BACK.
- * - "Finalizar y Guardar": guarda la lista de pasos en ads_memory.json.
+ * Barra flotante compacta, arrastrable y minimizable inspirada en Image Clicker:
+ * - Minimizar (se colapsa a burbuja circular con borde lima en el borde de la pantalla)
+ * - Capturar Imagen (recorte ajustable PNG + coordenadas centrales)
+ * - + Acción Manual (Clic único, Deslizar, Retardo, Atrás, Inicio, App reciente)
+ * - Ver Lista de Pasos (panel flotante desplegable)
+ * - Guardar y Cerrar (más indicador de modo "Btn Anuncio" y cancelación)
  */
 class RecordRouteOverlay(
     private val context: Context,
     private val onForwardTap: (normX: Int, normY: Int, onDone: () -> Unit) -> Unit,
     private val onForwardSwipe: (x1: Int, y1: Int, x2: Int, y2: Int, onDone: () -> Unit) -> Unit,
     private val onForwardBack: () -> Unit,
+    private val onForwardHome: () -> Unit = {},
     private val onCaptureScreenshot: (onResult: (Bitmap?) -> Unit) -> Unit,
     private val onSaveTemplate: (packageName: String, cropped: Bitmap) -> String,
     private val onSaved: (packageName: String, gameName: String, steps: List<LocalRouteStep>, adButtonCoords: String) -> Unit,
@@ -57,11 +59,15 @@ class RecordRouteOverlay(
     private var captureParams: WindowManager.LayoutParams? = null
     private var barView: View? = null
     private var barParams: WindowManager.LayoutParams? = null
+    private var mainCard: LinearLayout? = null
+    private var row1Layout: LinearLayout? = null
+    private var row2Layout: LinearLayout? = null
+    private var drawerPanel: LinearLayout? = null
     private var cropOverlayView: View? = null
     private var statusText: TextView? = null
     private var countText: TextView? = null
-    private var gestureToggleButton: Button? = null
-    private var markAdButton: Button? = null
+    private var markAdButton: TextView? = null
+    private var bubbleView: TextView? = null
 
     private var activePackage: String = ""
     private var activeGameName: String = ""
@@ -69,9 +75,15 @@ class RecordRouteOverlay(
     private var markedAdCoords: String = ""
     private var gestureCaptureActive: Boolean = false
     private var markAdButtonMode: Boolean = false
+    private var isMinimized: Boolean = false
+    private var activeDrawerMode: DrawerMode = DrawerMode.NONE
+    private var savedBarX: Int = 0
+    private var savedBarY: Int = 0
     private var lastActionTimeMs: Long = 0L
     private var forwardingGesture: Boolean = false
     private var activeCropBitmap: Bitmap? = null
+
+    private enum class DrawerMode { NONE, ADD_MANUAL, STEP_LIST }
 
     val isShowing: Boolean
         get() = barView != null || cropOverlayView != null
@@ -87,12 +99,14 @@ class RecordRouteOverlay(
             markedAdCoords = ""
             gestureCaptureActive = false
             markAdButtonMode = false
+            isMinimized = false
+            activeDrawerMode = DrawerMode.NONE
             lastActionTimeMs = System.currentTimeMillis()
             forwardingGesture = false
 
             val wm = windowManager ?: return@post
 
-            // 1. Capa transparente de captura de gestos (arranca pasiva para no bloquear el juego mientras arrastras)
+            // 1. Capa transparente de captura de gestos (solo intercepta cuando se activa manualmente)
             val touchLayer = View(context).apply {
                 setBackgroundColor(Color.TRANSPARENT)
                 var downRawX = 0f
@@ -109,7 +123,6 @@ class RecordRouteOverlay(
                             downRawY = event.rawY
                             true
                         }
-
                         MotionEvent.ACTION_UP -> {
                             val upRawX = event.rawX
                             val upRawY = event.rawY
@@ -125,10 +138,8 @@ class RecordRouteOverlay(
                                 markAdButtonMode = false
                                 markAdButton?.text = "Btn OK"
                                 updateCaptureLayerTouchability()
-                                updateLabels("Botón Ver anuncio fijado: $markedAdCoords")
-                                forwardWithPassThrough { done ->
-                                    onForwardTap(nX1, nY1, done)
-                                }
+                                updateLabels("Ver anuncio: $markedAdCoords")
+                                forwardWithPassThrough { done -> onForwardTap(nX1, nY1, done) }
                             } else if (dist >= swipeThresholdPx) {
                                 appendWaitIfNeeded()
                                 recordedSteps.add(
@@ -142,10 +153,10 @@ class RecordRouteOverlay(
                                         label = "Swipe ($nX1,$nY1→$nX2,$nY2)",
                                     )
                                 )
-                                updateLabels("Swipe ($nX1,$nY1)->($nX2,$nY2)")
-                                forwardWithPassThrough { done ->
-                                    onForwardSwipe(nX1, nY1, nX2, nY2, done)
-                                }
+                                gestureCaptureActive = false
+                                updateCaptureLayerTouchability()
+                                updateLabels("Swipe guardado")
+                                forwardWithPassThrough { done -> onForwardSwipe(nX1, nY1, nX2, nY2, done) }
                             } else {
                                 appendWaitIfNeeded()
                                 recordedSteps.add(
@@ -154,18 +165,18 @@ class RecordRouteOverlay(
                                         x = nX1,
                                         y = nY1,
                                         delayMs = 1_500L,
-                                        label = "Toque ($nX1,$nY1)",
+                                        label = "Clic ($nX1,$nY1)",
                                     )
                                 )
-                                updateLabels("Toque ($nX1,$nY1)")
-                                forwardWithPassThrough { done ->
-                                    onForwardTap(nX1, nY1, done)
-                                }
+                                gestureCaptureActive = false
+                                updateCaptureLayerTouchability()
+                                updateLabels("Clic ($nX1,$nY1) guardado")
+                                forwardWithPassThrough { done -> onForwardTap(nX1, nY1, done) }
                             }
                             lastActionTimeMs = System.currentTimeMillis()
+                            refreshDrawerIfOpen()
                             true
                         }
-
                         else -> false
                     }
                 }
@@ -184,11 +195,10 @@ class RecordRouteOverlay(
                 gravity = Gravity.TOP or Gravity.START
             }
 
-            // 2. Barra flotante arrastrable
-            val (screenW, _) = getScreenSize()
-            val barWidth = (screenW * 0.94f).roundToInt().coerceAtLeast(dp(260f).toInt())
+            // 2. Toolbar flotante compacta, arrastrable y minimizable
+            val (screenW, screenH) = getScreenSize()
             val bParams = WindowManager.LayoutParams(
-                barWidth,
+                WindowManager.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
@@ -196,18 +206,20 @@ class RecordRouteOverlay(
                 PixelFormat.TRANSLUCENT,
             ).apply {
                 gravity = Gravity.TOP or Gravity.START
-                x = ((screenW - barWidth) / 2).coerceAtLeast(0)
-                y = dp(32f).toInt()
+                x = (screenW * 0.08f).roundToInt().coerceAtLeast(10)
+                y = (screenH * 0.07f).roundToInt().coerceAtLeast(dp(32f).toInt())
             }
+            savedBarX = bParams.x
+            savedBarY = bParams.y
 
-            val barLayout = buildDraggableControlBar(wm, bParams)
+            val root = buildCompactRecorderBar(wm, bParams)
 
             runCatching {
                 wm.addView(touchLayer, capParams)
                 captureView = touchLayer
                 captureParams = capParams
-                wm.addView(barLayout, bParams)
-                barView = barLayout
+                wm.addView(root, bParams)
+                barView = root
                 barParams = bParams
                 CycleStateHolder.setRecordingState(true, activePackage, 0)
             }.onFailure { err ->
@@ -222,137 +234,56 @@ class RecordRouteOverlay(
     }
 
     @SuppressLint("ClickableViewAccessibility")
-    private fun buildDraggableControlBar(
+    private fun buildCompactRecorderBar(
         wm: WindowManager,
         params: WindowManager.LayoutParams,
     ): View {
-        val container = LinearLayout(context).apply {
+        val card = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            val padH = dp(10f).toInt()
-            val padV = dp(8f).toInt()
-            setPadding(padH, padV, padH, padV)
+            val pH = dp(8f).toInt()
+            val pV = dp(7f).toInt()
+            setPadding(pH, pV, pH, pV)
             background = GradientDrawable().apply {
                 setColor(Color.parseColor("#F00F172A"))
-                cornerRadius = dp(16f)
-                setStroke(dp(1.5f).toInt(), Color.parseColor("#38BDF8"))
+                cornerRadius = dp(20f)
+                setStroke(dp(1.2f).toInt(), Color.parseColor("#2C3E5B"))
             }
         }
+        mainCard = card
 
-        val headerRow = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-
-        val dragHandle = TextView(context).apply {
-            text = "⋮⋮"
-            setTextColor(Color.parseColor("#38BDF8"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
-            setPadding(dp(2f).toInt(), 0, dp(6f).toInt(), 0)
-        }
-
-        val titleView = TextView(context).apply {
-            text = "Grabando: $activeGameName"
-            setTextColor(Color.parseColor("#F8FAFC"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            maxLines = 1
-        }
-
-        val counterView = TextView(context).apply {
-            text = "Pasos: 0"
-            setTextColor(Color.parseColor("#10B981"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            setPadding(dp(6f).toInt(), 0, dp(6f).toInt(), 0)
-        }
-        countText = counterView
-
-        val closeBtn = createMiniButton("×", "#450A0A", "#FCA5A5") {
-            dismissInternal()
-            onCancelled()
-        }
-
-        headerRow.addView(dragHandle)
-        headerRow.addView(titleView)
-        headerRow.addView(counterView)
-        headerRow.addView(closeBtn, LinearLayout.LayoutParams(dp(34f).toInt(), dp(30f).toInt()))
-
-        val hintView = TextView(context).apply {
-            text = "Arrastra la barra desde aquí. Usa \"Buscar Imagen\" o activa \"Toque / Swipe\"."
-            setTextColor(Color.parseColor("#94A3B8"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
-            setPadding(0, dp(2f).toInt(), 0, dp(6f).toInt())
-            maxLines = 2
-        }
-        statusText = hintView
-
-        // Fila 1: Buscar Imagen | Toque / Swipe | Atrás (BACK)
+        // --- Fila 1: Burbuja Minimizar | Capturar Imagen | + Acción | Lista | Guardar | × ---
         val row1 = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 0, 0, dp(4f).toInt())
         }
+        row1Layout = row1
 
-        val findImageBtn = createMiniButton("Buscar Imagen", "#065F46", "#6EE7B7") {
+        val bubble = TextView(context).apply {
+            text = "⌖"
+            gravity = Gravity.CENTER
+            setTextColor(Color.parseColor("#D2F52C"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor("#F00A101C"))
+                setStroke(dp(2f).toInt(), Color.parseColor("#D2F52C"))
+            }
+        }
+        bubbleView = bubble
+
+        val captureBtn = createIconPill("◉", "#1B283E", "#FF5C5C") {
             startCropCaptureFlow()
         }
-
-        val gestureBtn = createMiniButton("Toque / Swipe", "#1E293B", "#E2E8F0") {
-            markAdButtonMode = false
-            gestureCaptureActive = !gestureCaptureActive
-            updateCaptureLayerTouchability()
-            if (gestureCaptureActive) {
-                gestureToggleButton?.text = "Capturando…"
-                gestureToggleButton?.background = roundedBg("#0C4A6E", "#38BDF8")
-                updateLabels("Toca o desliza en el juego para grabar")
-            } else {
-                gestureToggleButton?.text = "Toque / Swipe"
-                gestureToggleButton?.background = roundedBg("#1E293B", null)
-                updateLabels("Captura en pausa (puedes navegar libre)")
-            }
+        val addManualBtn = createIconPill("+", "#1B283E", "#D2F52C") {
+            toggleDrawer(DrawerMode.ADD_MANUAL)
         }
-        gestureToggleButton = gestureBtn
-
-        val backBtn = createMiniButton("Atrás (BACK)", "#1E293B", "#E2E8F0") {
-            appendWaitIfNeeded()
-            recordedSteps.add(LocalRouteStep(action = "back", delayMs = 1_500L, label = "Atrás (BACK)"))
-            lastActionTimeMs = System.currentTimeMillis()
-            updateLabels("BACK registrado")
-            onForwardBack()
+        val listBtn = createIconPill("≡", "#1B283E", "#F1F5F9") {
+            toggleDrawer(DrawerMode.STEP_LIST)
         }
-
-        row1.addView(findImageBtn, weightedBtnParams(1.25f))
-        row1.addView(gestureBtn, weightedBtnParams(1.15f))
-        row1.addView(backBtn, weightedBtnParams(1.0f, marginEndPx = 0))
-
-        // Fila 2: +5s | Btn Anuncio | Finalizar y Guardar
-        val row2 = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+        val divider = View(context).apply {
+            setBackgroundColor(Color.parseColor("#2C3E5B"))
         }
-
-        val waitBtn = createMiniButton("+5s", "#1E293B", "#CBD5E1") {
-            recordedSteps.add(LocalRouteStep(action = "wait", delayMs = 5_000L, label = "Esperar 5s"))
-            lastActionTimeMs = System.currentTimeMillis()
-            updateLabels("Espera 5s añadida")
-        }
-
-        val adBtn = createMiniButton("Btn Anuncio", "#0F3A4D", "#38BDF8") {
-            gestureCaptureActive = false
-            gestureToggleButton?.text = "Toque / Swipe"
-            gestureToggleButton?.background = roundedBg("#1E293B", null)
-            markAdButtonMode = !markAdButtonMode
-            updateCaptureLayerTouchability()
-            if (markAdButtonMode) {
-                markAdButton?.text = "Toca btn…"
-                updateLabels("Toca ahora el botón \"Ver anuncio\" en pantalla")
-            } else {
-                markAdButton?.text = if (markedAdCoords.isNotEmpty()) "Btn OK" else "Btn Anuncio"
-                updateLabels("Modo anuncio cancelado")
-            }
-        }
-        markAdButton = adBtn
-
-        val saveBtn = createMiniButton("Finalizar y Guardar", "#1D4ED8", "#FFFFFF") {
+        val saveBtn = createIconPill("✓", "#2A3608", "#D2F52C") {
             val stepsCopy = recordedSteps.toList()
             val pkg = activePackage
             val name = activeGameName
@@ -360,53 +291,324 @@ class RecordRouteOverlay(
             dismissInternal()
             onSaved(pkg, name, stepsCopy, adCoords)
         }
+        val closeBtn = createIconPill("×", "#1B283E", "#94A3B8") {
+            dismissInternal()
+            onCancelled()
+        }
 
-        row2.addView(waitBtn, weightedBtnParams(0.55f))
-        row2.addView(adBtn, weightedBtnParams(0.95f))
-        row2.addView(saveBtn, weightedBtnParams(1.5f, marginEndPx = 0))
-
-        container.addView(headerRow)
-        container.addView(hintView)
-        container.addView(row1)
-        container.addView(row2)
-
-        // Hacer toda la cabecera y el contenedor arrastrables con el dedo
-        val dragListener = object : View.OnTouchListener {
-            private var startX = 0
-            private var startY = 0
-            private var touchRawX = 0f
-            private var touchRawY = 0f
-
-            override fun onTouch(v: View, event: MotionEvent): Boolean {
-                val p = barParams ?: return false
-                when (event.actionMasked) {
-                    MotionEvent.ACTION_DOWN -> {
-                        startX = p.x
-                        startY = p.y
-                        touchRawX = event.rawX
-                        touchRawY = event.rawY
-                        return true
-                    }
-                    MotionEvent.ACTION_MOVE -> {
-                        val (sw, sh) = getScreenSize()
-                        val dx = (event.rawX - touchRawX).roundToInt()
-                        val dy = (event.rawY - touchRawY).roundToInt()
-                        p.x = (startX + dx).coerceIn(0, (sw - container.width).coerceAtLeast(0))
-                        p.y = (startY + dy).coerceIn(0, (sh - container.height).coerceAtLeast(0))
-                        runCatching { wm.updateViewLayout(container, p) }
-                        return true
-                    }
-                    else -> return false
-                }
+        val iconLp = { marginStartDp: Float ->
+            LinearLayout.LayoutParams(dp(42f).toInt(), dp(34f).toInt()).apply {
+                marginStart = dp(marginStartDp).toInt()
             }
         }
-        dragHandle.setOnTouchListener(dragListener)
-        titleView.setOnTouchListener(dragListener)
-        counterView.setOnTouchListener(dragListener)
-        hintView.setOnTouchListener(dragListener)
-        container.setOnTouchListener(dragListener)
 
-        return container
+        row1.addView(bubble, LinearLayout.LayoutParams(dp(38f).toInt(), dp(38f).toInt()))
+        row1.addView(captureBtn, iconLp(6f))
+        row1.addView(addManualBtn, iconLp(5f))
+        row1.addView(listBtn, iconLp(5f))
+        row1.addView(
+            divider,
+            LinearLayout.LayoutParams(dp(1f).toInt(), dp(20f).toInt()).apply {
+                marginStart = dp(7f).toInt()
+                marginEnd = dp(2f).toInt()
+            },
+        )
+        row1.addView(saveBtn, iconLp(5f))
+        row1.addView(closeBtn, LinearLayout.LayoutParams(dp(34f).toInt(), dp(34f).toInt()).apply {
+            marginStart = dp(4f).toInt()
+        })
+
+        // --- Fila 2: Estado compacto estilo Image Clicker (nombre + pasos + Btn Anuncio) ---
+        val row2 = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(2f).toInt(), dp(6f).toInt(), dp(2f).toInt(), 0)
+        }
+        row2Layout = row2
+
+        val namePill = TextView(context).apply {
+            text = activeGameName.take(14)
+            setTextColor(Color.parseColor("#F1F5F9"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            setPadding(dp(10f).toInt(), dp(4f).toInt(), dp(10f).toInt(), dp(4f).toInt())
+            background = roundedBg("#1B283E", null, radiusDp = 999f)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(6f).toInt()
+            }
+            maxLines = 1
+        }
+        statusText = namePill
+
+        val counterBadge = TextView(context).apply {
+            text = "0 pasos"
+            setTextColor(Color.parseColor("#D2F52C"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+            setPadding(dp(8f).toInt(), dp(4f).toInt(), dp(8f).toInt(), dp(4f).toInt())
+            background = roundedBg("#2A3608", null, radiusDp = 999f)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                marginEnd = dp(6f).toInt()
+            }
+        }
+        countText = counterBadge
+
+        val adChip = TextView(context).apply {
+            text = "Btn Anuncio"
+            setTextColor(Color.parseColor("#38BDF8"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+            setPadding(dp(8f).toInt(), dp(4f).toInt(), dp(8f).toInt(), dp(4f).toInt())
+            background = roundedBg("#0F3D52", "#38BDF8", radiusDp = 999f)
+            setOnClickListener {
+                gestureCaptureActive = false
+                markAdButtonMode = !markAdButtonMode
+                updateCaptureLayerTouchability()
+                text = if (markAdButtonMode) "Toca btn…" else if (markedAdCoords.isNotEmpty()) "Btn OK" else "Btn Anuncio"
+                updateLabels(if (markAdButtonMode) "Toca Ver anuncio" else activeGameName.take(14))
+            }
+        }
+        markAdButton = adChip
+
+        row2.addView(namePill)
+        row2.addView(counterBadge)
+        row2.addView(adChip)
+
+        // --- Cajón desplegable para "+ Acción Manual" o "Ver Lista de Pasos" ---
+        val drawer = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            setPadding(0, dp(8f).toInt(), 0, 0)
+        }
+        drawerPanel = drawer
+
+        card.addView(row1)
+        card.addView(row2)
+        card.addView(drawer)
+
+        val dragBar = makeDragListener(wm, card, params, onTap = null)
+        card.setOnTouchListener(dragBar)
+        row2.setOnTouchListener(dragBar)
+        namePill.setOnTouchListener(dragBar)
+
+        val bubbleDrag = makeDragListener(wm, card, params) {
+            toggleMinimize(wm, card, params)
+        }
+        bubble.setOnTouchListener(bubbleDrag)
+
+        return card
+    }
+
+    private fun toggleMinimize(
+        wm: WindowManager,
+        card: LinearLayout,
+        params: WindowManager.LayoutParams,
+    ) {
+        val (sw, sh) = getScreenSize()
+        isMinimized = !isMinimized
+        if (isMinimized) {
+            savedBarX = params.x
+            savedBarY = params.y
+            activeDrawerMode = DrawerMode.NONE
+            drawerPanel?.visibility = View.GONE
+            row2Layout?.visibility = View.GONE
+            val r1 = row1Layout ?: return
+            for (i in 1 until r1.childCount) {
+                r1.getChildAt(i).visibility = View.GONE
+            }
+            card.setPadding(0, 0, 0, 0)
+            card.background = null
+            params.x = if (params.x > sw / 2) (sw - dp(48f).toInt()).coerceAtLeast(0) else dp(6f).toInt()
+            params.y = params.y.coerceIn(dp(24f).toInt(), (sh - dp(60f).toInt()).coerceAtLeast(24))
+        } else {
+            val r1 = row1Layout ?: return
+            for (i in 1 until r1.childCount) {
+                r1.getChildAt(i).visibility = View.VISIBLE
+            }
+            row2Layout?.visibility = View.VISIBLE
+            card.setPadding(dp(8f).toInt(), dp(7f).toInt(), dp(8f).toInt(), dp(7f).toInt())
+            card.background = GradientDrawable().apply {
+                setColor(Color.parseColor("#F00F172A"))
+                cornerRadius = dp(20f)
+                setStroke(dp(1.2f).toInt(), Color.parseColor("#2C3E5B"))
+            }
+            params.x = savedBarX.coerceIn(0, (sw - dp(280f).toInt()).coerceAtLeast(0))
+            params.y = savedBarY.coerceIn(dp(24f).toInt(), (sh - dp(96f).toInt()).coerceAtLeast(24))
+        }
+        runCatching { wm.updateViewLayout(card, params) }
+    }
+
+    private fun toggleDrawer(mode: DrawerMode) {
+        activeDrawerMode = if (activeDrawerMode == mode) DrawerMode.NONE else mode
+        refreshDrawerIfOpen()
+    }
+
+    private fun refreshDrawerIfOpen() {
+        val drawer = drawerPanel ?: return
+        drawer.removeAllViews()
+        when (activeDrawerMode) {
+            DrawerMode.NONE -> drawer.visibility = View.GONE
+            DrawerMode.ADD_MANUAL -> {
+                drawer.visibility = View.VISIBLE
+                drawer.addView(buildManualActionsGrid())
+            }
+            DrawerMode.STEP_LIST -> {
+                drawer.visibility = View.VISIBLE
+                drawer.addView(buildCompactStepList())
+            }
+        }
+    }
+
+    private fun buildManualActionsGrid(): View {
+        val grid = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            val pad = dp(6f).toInt()
+            setPadding(pad, pad, pad, pad)
+            background = roundedBg("#0A101C", "#2C3E5B", radiusDp = 14f)
+        }
+
+        val r1 = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
+        r1.addView(
+            createActionGridBtn("Clic único") {
+                activeDrawerMode = DrawerMode.NONE
+                refreshDrawerIfOpen()
+                markAdButtonMode = false
+                gestureCaptureActive = true
+                updateCaptureLayerTouchability()
+                updateLabels("Toca pantalla para Clic")
+            },
+            weightedBtnParams(1f),
+        )
+        r1.addView(
+            createActionGridBtn("Deslizar") {
+                activeDrawerMode = DrawerMode.NONE
+                refreshDrawerIfOpen()
+                markAdButtonMode = false
+                gestureCaptureActive = true
+                updateCaptureLayerTouchability()
+                updateLabels("Desliza en pantalla")
+            },
+            weightedBtnParams(1f),
+        )
+        r1.addView(
+            createActionGridBtn("Retardo 5s") {
+                recordedSteps.add(LocalRouteStep(action = "wait", delayMs = 5_000L, label = "Retardo 5s"))
+                lastActionTimeMs = System.currentTimeMillis()
+                updateLabels("Retardo 5s añadido")
+                activeDrawerMode = DrawerMode.NONE
+                refreshDrawerIfOpen()
+            },
+            weightedBtnParams(1f, marginEndPx = 0),
+        )
+
+        val r2 = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(5f).toInt(), 0, 0)
+        }
+        r2.addView(
+            createActionGridBtn("Atrás") {
+                appendWaitIfNeeded()
+                recordedSteps.add(LocalRouteStep(action = "back", delayMs = 1_500L, label = "Atrás global (BACK)"))
+                lastActionTimeMs = System.currentTimeMillis()
+                updateLabels("BACK añadido")
+                onForwardBack()
+                activeDrawerMode = DrawerMode.NONE
+                refreshDrawerIfOpen()
+            },
+            weightedBtnParams(1f),
+        )
+        r2.addView(
+            createActionGridBtn("Inicio") {
+                recordedSteps.add(LocalRouteStep(action = "home", delayMs = 1_200L, label = "Inicio global (HOME)"))
+                lastActionTimeMs = System.currentTimeMillis()
+                updateLabels("HOME añadido")
+                onForwardHome()
+                activeDrawerMode = DrawerMode.NONE
+                refreshDrawerIfOpen()
+            },
+            weightedBtnParams(1f),
+        )
+        r2.addView(
+            createActionGridBtn("Reciente") {
+                recordedSteps.add(LocalRouteStep(action = "recent_close", delayMs = 1_000L, label = "App reciente (Cerrar)"))
+                lastActionTimeMs = System.currentTimeMillis()
+                updateLabels("Cerrar reciente añadido")
+                activeDrawerMode = DrawerMode.NONE
+                refreshDrawerIfOpen()
+            },
+            weightedBtnParams(1f, marginEndPx = 0),
+        )
+
+        grid.addView(r1)
+        grid.addView(r2)
+        return grid
+    }
+
+    private fun buildCompactStepList(): View {
+        val scroll = ScrollView(context).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(150f).toInt(),
+            )
+            background = roundedBg("#0A101C", "#2C3E5B", radiusDp = 14f)
+            val pad = dp(6f).toInt()
+            setPadding(pad, pad, pad, pad)
+        }
+        val list = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        if (recordedSteps.isEmpty()) {
+            list.addView(
+                TextView(context).apply {
+                    text = "Sin pasos aún. Usa ◉ para capturar imagen o + para añadir."
+                    setTextColor(Color.parseColor("#94A3B8"))
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                    setPadding(dp(6f).toInt(), dp(8f).toInt(), dp(6f).toInt(), dp(8f).toInt())
+                }
+            )
+        } else {
+            recordedSteps.forEachIndexed { idx, step ->
+                val row = LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    val pV = dp(5f).toInt()
+                    val pH = dp(8f).toInt()
+                    setPadding(pH, pV, pH, pV)
+                    background = roundedBg("#131D2E", null, radiusDp = 10f)
+                }
+                val title = step.label.ifBlank { step.action.uppercase() }
+                val badge = TextView(context).apply {
+                    text = "${idx + 1}. $title"
+                    setTextColor(Color.parseColor(if (step.action == "find_image") "#D2F52C" else "#F1F5F9"))
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                    maxLines = 1
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                }
+                val delBtn = TextView(context).apply {
+                    text = "×"
+                    gravity = Gravity.CENTER
+                    setTextColor(Color.parseColor("#FF5C5C"))
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+                    setPadding(dp(8f).toInt(), 0, dp(4f).toInt(), 0)
+                    setOnClickListener {
+                        if (idx in recordedSteps.indices) {
+                            recordedSteps.removeAt(idx)
+                            updateLabels("Paso eliminado")
+                            refreshDrawerIfOpen()
+                        }
+                    }
+                }
+                row.addView(badge)
+                row.addView(delBtn)
+                list.addView(
+                    row,
+                    LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                    ).apply { bottomMargin = dp(4f).toInt() },
+                )
+            }
+        }
+        scroll.addView(list)
+        return scroll
     }
 
     private fun startCropCaptureFlow() {
@@ -416,8 +618,8 @@ class RecordRouteOverlay(
         cap?.visibility = View.INVISIBLE
         gestureCaptureActive = false
         markAdButtonMode = false
-        gestureToggleButton?.text = "Toque / Swipe"
-        gestureToggleButton?.background = roundedBg("#1E293B", null)
+        activeDrawerMode = DrawerMode.NONE
+        refreshDrawerIfOpen()
         updateCaptureLayerTouchability()
 
         mainHandler.postDelayed({
@@ -426,7 +628,7 @@ class RecordRouteOverlay(
                     if (bitmap == null || bitmap.isRecycled) {
                         bar?.visibility = View.VISIBLE
                         cap?.visibility = View.VISIBLE
-                        updateLabels("No se pudo capturar pantalla para recortar.")
+                        updateLabels("Error de captura")
                         return@post
                     }
                     showCropOverlay(bitmap)
@@ -445,10 +647,7 @@ class RecordRouteOverlay(
         removeCropOverlayInternal()
         activeCropBitmap = screenshot
 
-        val root = FrameLayout(context).apply {
-            setBackgroundColor(Color.BLACK)
-        }
-
+        val root = FrameLayout(context).apply { setBackgroundColor(Color.BLACK) }
         val cropView = CropSelectionView(context, screenshot)
         root.addView(
             cropView,
@@ -465,17 +664,17 @@ class RecordRouteOverlay(
             background = GradientDrawable().apply {
                 setColor(Color.parseColor("#F20F172A"))
                 cornerRadius = dp(16f)
-                setStroke(dp(1.5f).toInt(), Color.parseColor("#10B981"))
+                setStroke(dp(1.5f).toInt(), Color.parseColor("#D2F52C"))
             }
         }
 
         val title = TextView(context).apply {
-            text = "Ajusta el recuadro sobre el botón exacto"
+            text = "Recortar imagen del botón"
             setTextColor(Color.parseColor("#F8FAFC"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
         }
         val subtitle = TextView(context).apply {
-            text = "Arrastra el centro para mover o las esquinas para redimensionar."
+            text = "Ajusta el recuadro sobre el botón exacto para guardar la miniatura PNG."
             setTextColor(Color.parseColor("#94A3B8"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
             setPadding(0, dp(2f).toInt(), 0, dp(8f).toInt())
@@ -499,18 +698,18 @@ class RecordRouteOverlay(
             setPadding(0, dp(8f).toInt(), 0, 0)
         }
 
-        val cancelBtn = createMiniButton("Cancelar", "#450A0A", "#FCA5A5") {
+        val cancelBtn = createMiniButton("Cancelar", "#1B283E", "#94A3B8") {
             removeCropOverlayInternal()
             barView?.visibility = View.VISIBLE
             captureView?.visibility = View.VISIBLE
             updateLabels("Recorte cancelado")
         }
 
-        val confirmBtn = createMiniButton("Guardar recorte", "#065F46", "#6EE7B7") {
+        val confirmBtn = createMiniButton("Guardar recorte", "#D2F52C", "#121C00") {
             val cropRect = cropView.getSelectedBitmapRect()
             if (cropRect == null || cropRect.width() < 8 || cropRect.height() < 8) {
                 subtitle.text = "Recuadro demasiado pequeño. Ajusta las esquinas."
-                subtitle.setTextColor(Color.parseColor("#FCA5A5"))
+                subtitle.setTextColor(Color.parseColor("#FF5C5C"))
                 return@createMiniButton
             }
             val cropped = runCatching {
@@ -540,7 +739,7 @@ class RecordRouteOverlay(
             val centerY = (((cropRect.top + cropRect.bottom) / 2f) / screenshot.height.toFloat() * 1000f)
                 .roundToInt().coerceIn(0, 1000)
             val friendlyLabel = labelInput.text?.toString()?.trim().orEmpty()
-                .ifBlank { "Botón #${recordedSteps.count { it.action == "find_image" } + 1}" }
+                .ifBlank { "Imagen #${recordedSteps.count { it.action == "find_image" } + 1}" }
 
             recordedSteps.add(
                 LocalRouteStep(
@@ -558,7 +757,7 @@ class RecordRouteOverlay(
             removeCropOverlayInternal()
             barView?.visibility = View.VISIBLE
             captureView?.visibility = View.VISIBLE
-            updateLabels("Imagen guardada: $friendlyLabel ($centerX,$centerY)")
+            updateLabels("$friendlyLabel ($centerX,$centerY)")
         }
 
         btnRow.addView(cancelBtn, weightedBtnParams(1f))
@@ -598,7 +797,52 @@ class RecordRouteOverlay(
             removeCropOverlayInternal()
             barView?.visibility = View.VISIBLE
             captureView?.visibility = View.VISIBLE
-            updateLabels("Error abriendo recortador: ${err.localizedMessage}")
+            updateLabels("Error recortador: ${err.localizedMessage}")
+        }
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun makeDragListener(
+        wm: WindowManager,
+        targetView: View,
+        params: WindowManager.LayoutParams,
+        onTap: (() -> Unit)?,
+    ): View.OnTouchListener {
+        return object : View.OnTouchListener {
+            private var startX = 0
+            private var startY = 0
+            private var downRawX = 0f
+            private var downRawY = 0f
+            private var moved = false
+            private val touchSlop = dp(6f)
+
+            override fun onTouch(v: View, event: MotionEvent): Boolean {
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        startX = params.x
+                        startY = params.y
+                        downRawX = event.rawX
+                        downRawY = event.rawY
+                        moved = false
+                        return true
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        val dx = event.rawX - downRawX
+                        val dy = event.rawY - downRawY
+                        if (abs(dx) > touchSlop || abs(dy) > touchSlop) moved = true
+                        val (sw, sh) = getScreenSize()
+                        params.x = (startX + dx.roundToInt()).coerceIn(0, (sw - targetView.width).coerceAtLeast(0))
+                        params.y = (startY + dy.roundToInt()).coerceIn(0, (sh - targetView.height).coerceAtLeast(0))
+                        runCatching { wm.updateViewLayout(targetView, params) }
+                        return true
+                    }
+                    MotionEvent.ACTION_UP -> {
+                        if (!moved && onTap != null) onTap()
+                        return true
+                    }
+                    else -> return false
+                }
+            }
         }
     }
 
@@ -615,6 +859,30 @@ class RecordRouteOverlay(
         runCatching { wm.updateViewLayout(layer, params) }
     }
 
+    private fun createIconPill(
+        symbol: String,
+        bgHex: String,
+        textHex: String,
+        onClick: () -> Unit,
+    ): TextView = TextView(context).apply {
+        text = symbol
+        gravity = Gravity.CENTER
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+        setTextColor(Color.parseColor(textHex))
+        background = roundedBg(bgHex, null, radiusDp = 999f)
+        setOnClickListener { onClick() }
+    }
+
+    private fun createActionGridBtn(label: String, onClick: () -> Unit): TextView = TextView(context).apply {
+        text = label
+        gravity = Gravity.CENTER
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+        setTextColor(Color.parseColor("#D2F52C"))
+        setPadding(dp(4f).toInt(), dp(8f).toInt(), dp(4f).toInt(), dp(8f).toInt())
+        background = roundedBg("#131D2E", "#2C3E5B", radiusDp = 10f)
+        setOnClickListener { onClick() }
+    }
+
     private fun createMiniButton(
         label: String,
         bgHex: String,
@@ -623,24 +891,25 @@ class RecordRouteOverlay(
     ): Button = Button(context).apply {
         text = label
         isAllCaps = false
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
         setTextColor(Color.parseColor(textHex))
         setPadding(dp(6f).toInt(), dp(2f).toInt(), dp(6f).toInt(), dp(2f).toInt())
-        minHeight = dp(38f).toInt()
-        minimumHeight = dp(38f).toInt()
+        minHeight = dp(40f).toInt()
+        minimumHeight = dp(40f).toInt()
         minWidth = 0
         minimumWidth = 0
-        background = roundedBg(bgHex, null)
+        background = roundedBg(bgHex, null, radiusDp = 12f)
         setOnClickListener { onClick() }
     }
 
-    private fun roundedBg(bgHex: String, strokeHex: String?): GradientDrawable = GradientDrawable().apply {
-        setColor(Color.parseColor(bgHex))
-        cornerRadius = dp(10f)
-        if (strokeHex != null) {
-            setStroke(dp(1f).toInt(), Color.parseColor(strokeHex))
+    private fun roundedBg(bgHex: String, strokeHex: String?, radiusDp: Float = 10f): GradientDrawable =
+        GradientDrawable().apply {
+            setColor(Color.parseColor(bgHex))
+            cornerRadius = dp(radiusDp)
+            if (strokeHex != null) {
+                setStroke(dp(1f).toInt(), Color.parseColor(strokeHex))
+            }
         }
-    }
 
     private fun weightedBtnParams(weight: Float, marginEndPx: Int = dp(4f).toInt()): LinearLayout.LayoutParams {
         return LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, weight).apply {
@@ -652,14 +921,14 @@ class RecordRouteOverlay(
         val elapsedMs = System.currentTimeMillis() - lastActionTimeMs
         if (elapsedMs >= 2_000L && recordedSteps.isNotEmpty()) {
             val rounded = ((elapsedMs / 500L) * 500L).coerceIn(1_000L, AdMemoryManager.MAX_STEP_DELAY_MS)
-            recordedSteps.add(LocalRouteStep(action = "wait", delayMs = rounded, label = "Esperar ${rounded / 1000.0}s"))
+            recordedSteps.add(LocalRouteStep(action = "wait", delayMs = rounded, label = "Retardo ${rounded / 1000.0}s"))
         }
     }
 
     private fun updateLabels(detail: String) {
-        val adPart = if (markedAdCoords.isNotEmpty()) " • Anuncio:$markedAdCoords" else ""
-        countText?.text = "Pasos: ${recordedSteps.size}"
-        statusText?.text = "$detail$adPart"
+        val adPart = if (markedAdCoords.isNotEmpty()) " • Ad" else ""
+        countText?.text = "${recordedSteps.size} pasos$adPart"
+        statusText?.text = detail.take(18)
         CycleStateHolder.setRecordingState(true, activePackage, recordedSteps.size)
     }
 
@@ -689,9 +958,7 @@ class RecordRouteOverlay(
         val wm = windowManager
         cropOverlayView?.let { v -> runCatching { wm?.removeView(v) } }
         cropOverlayView = null
-        activeCropBitmap?.let { bmp ->
-            if (!bmp.isRecycled) bmp.recycle()
-        }
+        activeCropBitmap?.let { bmp -> if (!bmp.isRecycled) bmp.recycle() }
         activeCropBitmap = null
     }
 
@@ -704,12 +971,18 @@ class RecordRouteOverlay(
         captureParams = null
         barView = null
         barParams = null
+        mainCard = null
+        row1Layout = null
+        row2Layout = null
+        drawerPanel = null
         statusText = null
         countText = null
-        gestureToggleButton = null
         markAdButton = null
+        bubbleView = null
         gestureCaptureActive = false
         markAdButtonMode = false
+        isMinimized = false
+        activeDrawerMode = DrawerMode.NONE
         forwardingGesture = false
         CycleStateHolder.setRecordingState(false, "", 0)
     }
@@ -731,12 +1004,6 @@ class RecordRouteOverlay(
         context.resources.displayMetrics,
     )
 
-    /**
-     * Vista de recorte interactiva sobre captura de pantalla completa:
-     * - Arrastrar cualquier esquina redimensiona el recuadro.
-     * - Arrastrar dentro del recuadro lo mueve.
-     * - Arrastrar fuera inicia un nuevo recuadro.
-     */
     private class CropSelectionView(
         context: Context,
         private val bitmap: Bitmap,
@@ -751,21 +1018,21 @@ class RecordRouteOverlay(
             style = Paint.Style.FILL
         }
         private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#10B981")
+            color = Color.parseColor("#D2F52C")
             style = Paint.Style.STROKE
             strokeWidth = 5f
         }
         private val handlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#38BDF8")
+            color = Color.parseColor("#D2F52C")
             style = Paint.Style.FILL
         }
         private val handleStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
+            color = Color.parseColor("#0A101C")
             style = Paint.Style.STROKE
             strokeWidth = 3f
         }
         private val centerCrossPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(220, 239, 68, 68)
+            color = Color.argb(230, 239, 68, 68)
             style = Paint.Style.STROKE
             strokeWidth = 3f
         }
@@ -802,21 +1069,17 @@ class RecordRouteOverlay(
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
             canvas.drawBitmap(bitmap, null, destRect, null)
-
-            // Oscurecer fuera del recuadro seleccionado
             canvas.drawRect(destRect.left, destRect.top, destRect.right, selectionRect.top, dimPaint)
             canvas.drawRect(destRect.left, selectionRect.bottom, destRect.right, destRect.bottom, dimPaint)
             canvas.drawRect(destRect.left, selectionRect.top, selectionRect.left, selectionRect.bottom, dimPaint)
             canvas.drawRect(selectionRect.right, selectionRect.top, destRect.right, selectionRect.bottom, dimPaint)
-
-            // Borde y mira central
             canvas.drawRect(selectionRect, borderPaint)
+
             val cx = selectionRect.centerX()
             val cy = selectionRect.centerY()
             canvas.drawLine(cx - 12f, cy, cx + 12f, cy, centerCrossPaint)
             canvas.drawLine(cx, cy - 12f, cx, cy + 12f, centerCrossPaint)
 
-            // Esquinas arrastrables
             val r = 13f
             listOf(
                 selectionRect.left to selectionRect.top,

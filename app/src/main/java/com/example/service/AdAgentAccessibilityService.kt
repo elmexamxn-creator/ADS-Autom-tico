@@ -16,6 +16,7 @@ import androidx.annotation.RequiresApi
 import com.example.data.AdMemoryManager
 import com.example.data.GameTarget
 import com.example.data.LocalRouteStep
+import com.example.data.PreferencesManager
 import com.example.network.GeminiVisionClient
 import com.example.network.VisionDecision
 import com.example.network.VisionResult
@@ -60,6 +61,12 @@ class AdAgentAccessibilityService : AccessibilityService() {
     private var emergencyStopRequested = false
 
     @Volatile
+    private var isExecutionPaused = false
+
+    @Volatile
+    private var pendingStepJumpDelta = 0
+
+    @Volatile
     private var activePackageName: String = ""
 
     @Volatile
@@ -71,11 +78,27 @@ class AdAgentAccessibilityService : AccessibilityService() {
     @Volatile
     private var lastHardBlockMessage: String? = null
 
-    private val liveAuditOverlay by lazy {
+    private val liveAuditOverlay: LiveAuditOverlay by lazy {
         LiveAuditOverlay(
             context = this,
             onEmergencyStop = {
                 triggerEmergencyStop()
+            },
+            onTogglePause = {
+                isExecutionPaused = !isExecutionPaused
+                liveAuditOverlay.setPausedState(isExecutionPaused)
+                CycleStateHolder.appendLog(
+                    if (isExecutionPaused) "Ejecución pausada desde la barra flotante."
+                    else "Ejecución reanudada desde la barra flotante."
+                )
+            },
+            onStepPrev = {
+                pendingStepJumpDelta = -1
+                CycleStateHolder.appendLog("Saltando al paso anterior…")
+            },
+            onStepNext = {
+                pendingStepJumpDelta = 1
+                CycleStateHolder.appendLog("Saltando al paso siguiente…")
             },
         )
     }
@@ -97,6 +120,9 @@ class AdAgentAccessibilityService : AccessibilityService() {
             },
             onForwardBack = {
                 performGlobalAction(GLOBAL_ACTION_BACK)
+            },
+            onForwardHome = {
+                performGlobalAction(GLOBAL_ACTION_HOME)
             },
             onCaptureScreenshot = { callback ->
                 overlayScope.launch {
@@ -169,6 +195,8 @@ class AdAgentAccessibilityService : AccessibilityService() {
 
     fun triggerEmergencyStop() {
         emergencyStopRequested = true
+        isExecutionPaused = false
+        pendingStepJumpDelta = 0
         testRouteJob?.cancel()
         testRouteJob = null
         liveAuditOverlay.dismiss()
@@ -198,7 +226,16 @@ class AdAgentAccessibilityService : AccessibilityService() {
         if (steps.isEmpty()) return false
         if (packageManager.getLaunchIntentForPackage(packageName) == null) return false
 
+        val repeatCount = PreferencesManager(applicationContext)
+            .loadGames()
+            .firstOrNull { it.packageName.equals(packageName, ignoreCase = true) }
+            ?.repeatCount
+            ?.coerceIn(1, 50)
+            ?: 1
+
         emergencyStopRequested = false
+        isExecutionPaused = false
+        pendingStepJumpDelta = 0
         lastHardBlockMessage = null
         testRouteJob?.cancel()
         testRouteJob = overlayScope.launch {
@@ -207,9 +244,14 @@ class AdAgentAccessibilityService : AccessibilityService() {
             activeInShopContext = false
             activeDuringAd = false
             CycleStateHolder.startAuditSession(clearPrevious = true)
-            liveAuditOverlay.showOrUpdateBar("Modo: Ruta Fija • $label")
+            liveAuditOverlay.updateExecutionState(
+                step = 0,
+                total = steps.size,
+                statusLabel = "Modo: Ruta Fija • $label",
+                paused = false,
+            )
             CycleStateHolder.appendLog(
-                "[$label] Prueba local de ruta fija iniciada (${steps.size} pasos, 0 llamadas a Gemini, sin tocar Ver anuncio)."
+                "[$label] Prueba local de ruta fija iniciada (${steps.size} pasos × $repeatCount rep., 0 llamadas a Gemini, sin tocar Ver anuncio)."
             )
             CycleStateHolder.updateProgress(
                 status = "Probando ruta fija de $label (${steps.size} pasos locales)…",
@@ -221,12 +263,23 @@ class AdAgentAccessibilityService : AccessibilityService() {
                 launchGame(packageName)
                 val initialDelay = if (steps.firstOrNull()?.action == "wait") 600L else 2_000L
                 delay(initialDelay)
-                val completed = replayLocalSteps(
-                    steps = steps,
-                    gameLabel = label,
-                    origin = "Ruta Fija",
-                    captureAudit = true,
-                )
+                var completed = true
+                for (rep in 1..repeatCount) {
+                    if (!currentCoroutineContext().isActive || emergencyStopRequested) {
+                        completed = false
+                        break
+                    }
+                    if (repeatCount > 1) {
+                        CycleStateHolder.appendLog("[$label] Repetición $rep/$repeatCount del script local.")
+                    }
+                    completed = replayLocalSteps(
+                        steps = steps,
+                        gameLabel = label,
+                        origin = if (repeatCount > 1) "Ruta Fija ($rep/$repeatCount)" else "Ruta Fija",
+                        captureAudit = true,
+                    )
+                    if (!completed || lastHardBlockMessage != null || emergencyStopRequested) break
+                }
                 val blockMsg = lastHardBlockMessage
                 if (blockMsg != null) {
                     closeCurrentGameViaRecents(label, 1)
@@ -245,6 +298,8 @@ class AdAgentAccessibilityService : AccessibilityService() {
                     )
                 }
             } finally {
+                isExecutionPaused = false
+                pendingStepJumpDelta = 0
                 liveAuditOverlay.dismiss()
             }
         }
@@ -258,6 +313,8 @@ class AdAgentAccessibilityService : AccessibilityService() {
         if (packageManager.getLaunchIntentForPackage(packageName) == null) return false
 
         emergencyStopRequested = false
+        isExecutionPaused = false
+        pendingStepJumpDelta = 0
         lastHardBlockMessage = null
         testRouteJob?.cancel()
         testRouteJob = overlayScope.launch {
@@ -267,7 +324,12 @@ class AdAgentAccessibilityService : AccessibilityService() {
             activeInShopContext = false
             activeDuringAd = false
             CycleStateHolder.startAuditSession(clearPrevious = false)
-            liveAuditOverlay.showOrUpdateBar("Probando paso: $stepLabel")
+            liveAuditOverlay.updateExecutionState(
+                step = 1,
+                total = 1,
+                statusLabel = "Probando: $stepLabel",
+                paused = false,
+            )
             CycleStateHolder.appendLog("[$label] Prueba individual del paso: $stepLabel (0 tokens).")
             try {
                 launchGame(packageName)
@@ -287,6 +349,8 @@ class AdAgentAccessibilityService : AccessibilityService() {
                     CycleStateHolder.appendLog("[$label] Paso \"$stepLabel\" no completado.")
                 }
             } finally {
+                isExecutionPaused = false
+                pendingStepJumpDelta = 0
                 liveAuditOverlay.dismiss()
             }
         }
@@ -315,10 +379,17 @@ class AdAgentAccessibilityService : AccessibilityService() {
         onStatusUpdate: (notificationText: String) -> Unit,
     ): CycleOutcome {
         emergencyStopRequested = false
+        isExecutionPaused = false
+        pendingStepJumpDelta = 0
         lastHardBlockMessage = null
         var processedGames = 0
         var minCooldownDelaySeconds: Long? = null
-        liveAuditOverlay.showOrUpdateBar("Iniciando ciclo autónomo (${games.size} juegos)…")
+        liveAuditOverlay.updateExecutionState(
+            step = 0,
+            total = 0,
+            statusLabel = "Iniciando ciclo (${games.size} juegos)…",
+            paused = false,
+        )
 
         try {
             for ((index, game) in games.withIndex()) {
@@ -1654,24 +1725,39 @@ class AdAgentAccessibilityService : AccessibilityService() {
         origin: String = "Ruta Fija",
         captureAudit: Boolean = false,
     ): Boolean {
-        for ((idx, step) in steps.withIndex()) {
-            if (!currentCoroutineContext().isActive || emergencyStopRequested) return false
-            val stepNum = idx + 1
-            val actionText = when (step.action) {
-                "tap" -> "TAP(${step.x},${step.y})"
-                "swipe" -> "SWIPE(${step.x},${step.y}->${step.x2},${step.y2})"
-                "back" -> "BACK"
-                "find_image" -> {
-                    val name = step.label.ifBlank { "imagen" }
-                    "IMG($name, ${step.similarityPercent}%)"
-                }
-                "wait" -> {
-                    val secs = step.delayMs / 1_000L
-                    if (step.delayMs % 1_000L == 0L) "WAIT ${secs}s" else "WAIT ${step.delayMs}ms"
-                }
-                else -> step.action.uppercase()
+        if (steps.isEmpty()) return true
+        var idx = 0
+        while (idx < steps.size && currentCoroutineContext().isActive && !emergencyStopRequested) {
+            if (pendingStepJumpDelta != 0) {
+                idx = (idx + pendingStepJumpDelta).coerceIn(0, steps.lastIndex)
+                pendingStepJumpDelta = 0
             }
-            liveAuditOverlay.showOrUpdateBar("Modo: $origin • $actionText ($stepNum/${steps.size})")
+
+            while (isExecutionPaused && currentCoroutineContext().isActive && !emergencyStopRequested) {
+                if (pendingStepJumpDelta != 0) {
+                    idx = (idx + pendingStepJumpDelta).coerceIn(0, steps.lastIndex)
+                    pendingStepJumpDelta = 0
+                }
+                val pausedStep = steps[idx]
+                liveAuditOverlay.updateExecutionState(
+                    step = idx + 1,
+                    total = steps.size,
+                    statusLabel = formatStepShortLabel(pausedStep),
+                    paused = true,
+                )
+                delay(200L)
+            }
+            if (!currentCoroutineContext().isActive || emergencyStopRequested) return false
+
+            val step = steps[idx]
+            val stepNum = idx + 1
+            val actionText = formatStepShortLabel(step)
+            liveAuditOverlay.updateExecutionState(
+                step = stepNum,
+                total = steps.size,
+                statusLabel = "Modo: $origin • $actionText",
+                paused = isExecutionPaused,
+            )
 
             val thumb = if (captureAudit && step.action != "find_image") {
                 takeLiveScreenshot()?.let { raw ->
@@ -1681,6 +1767,7 @@ class AdAgentAccessibilityService : AccessibilityService() {
                 null
             }
 
+            var jumpedStep = false
             when (step.action) {
                 "find_image" -> {
                     val stepName = step.label.ifBlank { "Imagen #$stepNum" }
@@ -1690,136 +1777,160 @@ class AdAgentAccessibilityService : AccessibilityService() {
                         CycleStateHolder.appendLog(msg)
                         if (step.optionalSkip) {
                             CycleStateHolder.appendLog("[$gameLabel] Paso opcional omitido.")
-                            continue
-                        }
-                        return false
-                    }
-                    try {
-                        val timeoutMs = if (step.optionalSkip) {
-                            OPTIONAL_IMAGE_TIMEOUT_MS
                         } else {
-                            REQUIRED_IMAGE_TIMEOUT_MS
+                            return false
                         }
-                        val minSim = step.similarityPercent.coerceIn(
-                            LocalRouteStep.MIN_SIMILARITY_PERCENT,
-                            LocalRouteStep.MAX_SIMILARITY_PERCENT,
-                        )
-                        val deadlineMs = System.currentTimeMillis() + timeoutMs
-                        var matched: TemplateMatchResult? = null
-                        var bestSeenSim = 0
-                        var matchedScreenPreview: Bitmap? = null
-
-                        while (currentCoroutineContext().isActive && !emergencyStopRequested) {
-                            val remainingSec = ((deadlineMs - System.currentTimeMillis()).coerceAtLeast(0L) + 999L) / 1_000L
-                            liveAuditOverlay.showOrUpdateBar(
-                                "Buscando \"$stepName\" (≥$minSim% • ${remainingSec}s)"
+                    } else {
+                        try {
+                            val timeoutMs = if (step.optionalSkip) {
+                                OPTIONAL_IMAGE_TIMEOUT_MS
+                            } else {
+                                REQUIRED_IMAGE_TIMEOUT_MS
+                            }
+                            val minSim = step.similarityPercent.coerceIn(
+                                LocalRouteStep.MIN_SIMILARITY_PERCENT,
+                                LocalRouteStep.MAX_SIMILARITY_PERCENT,
                             )
-                            val screen = takeLiveScreenshot()
-                            if (screen != null) {
-                                val res = TemplateMatcher.findTemplate(
-                                    screen = screen,
-                                    template = template,
-                                    minSimilarityPercent = minSim,
-                                )
-                                if (res.similarityPercent > bestSeenSim) {
-                                    bestSeenSim = res.similarityPercent
-                                }
-                                if (res.found) {
-                                    matched = res
-                                    if (captureAudit) {
-                                        matchedScreenPreview = createPreviewCopy(screen)
-                                    }
-                                    screen.recycle()
+                            var deadlineMs = System.currentTimeMillis() + timeoutMs
+                            var matched: TemplateMatchResult? = null
+                            var bestSeenSim = 0
+                            var matchedScreenPreview: Bitmap? = null
+
+                            while (currentCoroutineContext().isActive && !emergencyStopRequested) {
+                                if (pendingStepJumpDelta != 0) {
+                                    idx = (idx + pendingStepJumpDelta).coerceIn(0, steps.lastIndex)
+                                    pendingStepJumpDelta = 0
+                                    jumpedStep = true
                                     break
                                 }
-                                screen.recycle()
-                            }
-                            if (System.currentTimeMillis() >= deadlineMs) break
-                            delay(IMAGE_POLL_INTERVAL_MS)
-                        }
-
-                        if (emergencyStopRequested) {
-                            matchedScreenPreview?.recycle()
-                            return false
-                        }
-
-                        val hit = matched
-                        if (hit == null) {
-                            val modeTag = if (step.optionalSkip) "Opcional" else "Obligatorio"
-                            val logMsg = "[$gameLabel] $modeTag: \"$stepName\" no apareció en ${timeoutMs / 1_000L}s (máx. $bestSeenSim% < $minSim%)."
-                            CycleStateHolder.appendLog(logMsg)
-                            if (captureAudit) {
-                                val failThumb = takeLiveScreenshot()?.let { raw ->
-                                    createPreviewCopy(raw).also { raw.recycle() }
+                                if (isExecutionPaused) {
+                                    liveAuditOverlay.updateExecutionState(
+                                        step = stepNum,
+                                        total = steps.size,
+                                        statusLabel = "Pausado en \"$stepName\"",
+                                        paused = true,
+                                    )
+                                    delay(200L)
+                                    deadlineMs += 200L
+                                    continue
                                 }
-                                CycleStateHolder.recordAuditEntry(
-                                    gameLabel = gameLabel,
-                                    screenState = if (step.optionalSkip) "imagen_omitida" else "imagen_no_encontrada",
-                                    actionText = actionText,
-                                    actionType = "wait",
-                                    origin = origin,
-                                    reason = logMsg,
-                                    screenshot = failThumb,
+                                val remainingSec = ((deadlineMs - System.currentTimeMillis()).coerceAtLeast(0L) + 999L) / 1_000L
+                                liveAuditOverlay.updateExecutionState(
+                                    step = stepNum,
+                                    total = steps.size,
+                                    statusLabel = "Buscando \"$stepName\" (≥$minSim% • ${remainingSec}s)",
+                                    paused = false,
                                 )
+                                val screen = takeLiveScreenshot()
+                                if (screen != null) {
+                                    val res = TemplateMatcher.findTemplate(
+                                        screen = screen,
+                                        template = template,
+                                        minSimilarityPercent = minSim,
+                                    )
+                                    if (res.similarityPercent > bestSeenSim) {
+                                        bestSeenSim = res.similarityPercent
+                                    }
+                                    if (res.found) {
+                                        matched = res
+                                        if (captureAudit) {
+                                            matchedScreenPreview = createPreviewCopy(screen)
+                                        }
+                                        screen.recycle()
+                                        break
+                                    }
+                                    screen.recycle()
+                                }
+                                if (System.currentTimeMillis() >= deadlineMs) break
+                                delay(IMAGE_POLL_INTERVAL_MS)
                             }
-                            if (step.optionalSkip) {
-                                continue
-                            } else {
+
+                            if (emergencyStopRequested) {
+                                matchedScreenPreview?.recycle()
                                 return false
                             }
-                        }
 
-                        // Bloqueo físico obligatorio ANTES de tocar las coordenadas devueltas por TemplateMatcher
-                        val blockMsg = evaluateMillionLordsHardBlock(hit.centerX, hit.centerY)
-                        if (blockMsg != null) {
-                            lastHardBlockMessage = blockMsg
-                            CycleStateHolder.appendLog("$blockMsg [Buscar Imagen: $stepName, ${hit.similarityPercent}%]")
-                            CycleStateHolder.recordAuditEntry(
-                                gameLabel = gameLabel,
-                                screenState = "bloqueo_fisico",
-                                actionText = "IMG($stepName)->(${hit.centerX},${hit.centerY})",
-                                actionType = "blocked",
-                                x = hit.centerX,
-                                y = hit.centerY,
-                                origin = "Bloqueo Físico",
-                                reason = "$blockMsg (similitud ${hit.similarityPercent}%)",
-                                screenshot = matchedScreenPreview,
-                            )
-                            return false
-                        }
+                            if (!jumpedStep) {
+                                val hit = matched
+                                if (hit == null) {
+                                    val modeTag = if (step.optionalSkip) "Opcional" else "Obligatorio"
+                                    val logMsg = "[$gameLabel] $modeTag: \"$stepName\" no apareció en ${timeoutMs / 1_000L}s (máx. $bestSeenSim% < $minSim%)."
+                                    CycleStateHolder.appendLog(logMsg)
+                                    if (captureAudit) {
+                                        val failThumb = takeLiveScreenshot()?.let { raw ->
+                                            createPreviewCopy(raw).also { raw.recycle() }
+                                        }
+                                        CycleStateHolder.recordAuditEntry(
+                                            gameLabel = gameLabel,
+                                            screenState = if (step.optionalSkip) "imagen_omitida" else "imagen_no_encontrada",
+                                            actionText = actionText,
+                                            actionType = "wait",
+                                            origin = origin,
+                                            reason = logMsg,
+                                            screenshot = failThumb,
+                                        )
+                                    }
+                                    if (!step.optionalSkip) {
+                                        return false
+                                    }
+                                } else {
+                                    // Bloqueo físico obligatorio ANTES de tocar las coordenadas devueltas por TemplateMatcher
+                                    val blockMsg = evaluateMillionLordsHardBlock(hit.centerX, hit.centerY)
+                                    if (blockMsg != null) {
+                                        lastHardBlockMessage = blockMsg
+                                        CycleStateHolder.appendLog("$blockMsg [Buscar Imagen: $stepName, ${hit.similarityPercent}%]")
+                                        CycleStateHolder.recordAuditEntry(
+                                            gameLabel = gameLabel,
+                                            screenState = "bloqueo_fisico",
+                                            actionText = "IMG($stepName)->(${hit.centerX},${hit.centerY})",
+                                            actionType = "blocked",
+                                            x = hit.centerX,
+                                            y = hit.centerY,
+                                            origin = "Bloqueo Físico",
+                                            reason = "$blockMsg (similitud ${hit.similarityPercent}%)",
+                                            screenshot = matchedScreenPreview,
+                                        )
+                                        return false
+                                    }
 
-                        liveAuditOverlay.showOrUpdateBar(
-                            "¡Encontrado! $stepName (${hit.similarityPercent}%) → (${hit.centerX},${hit.centerY})"
-                        )
-                        CycleStateHolder.appendLog(
-                            "[$gameLabel] \"$stepName\" encontrado (${hit.similarityPercent}%) en (${hit.centerX},${hit.centerY})."
-                        )
-                        if (captureAudit) {
-                            CycleStateHolder.recordAuditEntry(
-                                gameLabel = gameLabel,
-                                screenState = "find_image",
-                                actionText = "IMG($stepName) ${hit.similarityPercent}%",
-                                actionType = "tap",
-                                x = hit.centerX,
-                                y = hit.centerY,
-                                origin = origin,
-                                reason = "Coincidencia local ${hit.similarityPercent}% (mín. $minSim%) en (${hit.centerX},${hit.centerY})",
-                                screenshot = matchedScreenPreview,
-                            )
+                                    liveAuditOverlay.updateExecutionState(
+                                        step = stepNum,
+                                        total = steps.size,
+                                        statusLabel = "¡Encontrado! $stepName (${hit.similarityPercent}%)",
+                                        paused = isExecutionPaused,
+                                    )
+                                    CycleStateHolder.appendLog(
+                                        "[$gameLabel] \"$stepName\" encontrado (${hit.similarityPercent}%) en (${hit.centerX},${hit.centerY})."
+                                    )
+                                    if (captureAudit) {
+                                        CycleStateHolder.recordAuditEntry(
+                                            gameLabel = gameLabel,
+                                            screenState = "find_image",
+                                            actionText = "IMG($stepName) ${hit.similarityPercent}%",
+                                            actionType = "tap",
+                                            x = hit.centerX,
+                                            y = hit.centerY,
+                                            origin = origin,
+                                            reason = "Coincidencia local ${hit.similarityPercent}% (mín. $minSim%) en (${hit.centerX},${hit.centerY})",
+                                            screenshot = matchedScreenPreview,
+                                        )
+                                    }
+                                    // Punto rojo indicador exacto durante 500 ms antes de despachar el toque
+                                    liveAuditOverlay.showGestureIndicatorAndWait(
+                                        normX = hit.centerX,
+                                        normY = hit.centerY,
+                                        isSwipe = false,
+                                        durationMs = LiveAuditOverlay.FIND_IMAGE_INDICATOR_MS,
+                                    )
+                                    if (emergencyStopRequested) return false
+                                    performNormalizedTap(hit.centerX, hit.centerY, showIndicator = false)
+                                    if (emergencyStopRequested || lastHardBlockMessage != null) return false
+                                    delay(step.delayMs.coerceIn(600L, AdMemoryManager.MAX_STEP_DELAY_MS))
+                                }
+                            }
+                        } finally {
+                            if (!template.isRecycled) template.recycle()
                         }
-                        // Punto rojo indicador exacto durante 500 ms antes de despachar el toque
-                        liveAuditOverlay.showGestureIndicatorAndWait(
-                            normX = hit.centerX,
-                            normY = hit.centerY,
-                            isSwipe = false,
-                            durationMs = LiveAuditOverlay.FIND_IMAGE_INDICATOR_MS,
-                        )
-                        if (emergencyStopRequested) return false
-                        performNormalizedTap(hit.centerX, hit.centerY, showIndicator = false)
-                        if (emergencyStopRequested || lastHardBlockMessage != null) return false
-                        delay(step.delayMs.coerceIn(600L, AdMemoryManager.MAX_STEP_DELAY_MS))
-                    } finally {
-                        if (!template.isRecycled) template.recycle()
                     }
                 }
                 "tap" -> {
@@ -1893,6 +2004,38 @@ class AdAgentAccessibilityService : AccessibilityService() {
                     if (emergencyStopRequested) return false
                     delay(step.delayMs.coerceIn(600L, AdMemoryManager.MAX_STEP_DELAY_MS))
                 }
+                "home" -> {
+                    if (captureAudit) {
+                        CycleStateHolder.recordAuditEntry(
+                            gameLabel = gameLabel,
+                            screenState = "ruta_fija",
+                            actionText = "HOME",
+                            actionType = "home",
+                            origin = origin,
+                            reason = "Inicio global $stepNum/${steps.size} ejecutado localmente",
+                            screenshot = thumb,
+                        )
+                    }
+                    performGlobalAction(GLOBAL_ACTION_HOME)
+                    if (emergencyStopRequested) return false
+                    delay(step.delayMs.coerceIn(600L, AdMemoryManager.MAX_STEP_DELAY_MS))
+                }
+                "recent_close" -> {
+                    if (captureAudit) {
+                        CycleStateHolder.recordAuditEntry(
+                            gameLabel = gameLabel,
+                            screenState = "ruta_fija",
+                            actionText = "RECENTS",
+                            actionType = "recent_close",
+                            origin = origin,
+                            reason = "Cerrar app reciente $stepNum/${steps.size}",
+                            screenshot = thumb,
+                        )
+                    }
+                    closeCurrentGameViaRecents(gameLabel, 1)
+                    if (emergencyStopRequested) return false
+                    delay(step.delayMs.coerceIn(600L, AdMemoryManager.MAX_STEP_DELAY_MS))
+                }
                 "wait" -> {
                     if (captureAudit) {
                         CycleStateHolder.recordAuditEntry(
@@ -1911,8 +2054,29 @@ class AdAgentAccessibilityService : AccessibilityService() {
                     CycleStateHolder.appendLog("[$gameLabel] Paso local desconocido: ${step.action}")
                 }
             }
+
+            if (!jumpedStep) {
+                idx++
+            }
         }
         return !emergencyStopRequested && lastHardBlockMessage == null
+    }
+
+    private fun formatStepShortLabel(step: LocalRouteStep): String = when (step.action) {
+        "tap" -> "TAP(${step.x},${step.y})"
+        "swipe" -> "SWIPE(${step.x},${step.y}->${step.x2},${step.y2})"
+        "back" -> "BACK"
+        "home" -> "HOME"
+        "recent_close" -> "RECIENTES"
+        "find_image" -> {
+            val name = step.label.ifBlank { "imagen" }
+            "IMG($name, ${step.similarityPercent}%)"
+        }
+        "wait" -> {
+            val secs = step.delayMs / 1_000L
+            if (step.delayMs % 1_000L == 0L) "WAIT ${secs}s" else "WAIT ${step.delayMs}ms"
+        }
+        else -> step.action.uppercase()
     }
 
     private fun evaluateMillionLordsHardBlock(normX: Int, normY: Int): String? {

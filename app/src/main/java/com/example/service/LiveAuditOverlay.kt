@@ -1,5 +1,6 @@
 package com.example.service
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
@@ -11,32 +12,64 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.util.TypedValue
-import android.annotation.SuppressLint
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
-import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
 import kotlinx.coroutines.delay
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * Barra flotante arrastrable en vivo con botón rojo "DETENER" y círculo rojo semitransparente
- * indicador de toque (FLAG_NOT_TOUCHABLE) mostrado antes de cada dispatchGesture.
+ * Toolbar flotante compacta, arrastrable y minimizable inspirada en Image Clicker:
+ * - Minimizar (burbuja circular con borde lima en el borde de la pantalla)
+ * - Pausar / Reanudar
+ * - Detener (STOP)
+ * - Paso Anterior (<)
+ * - Paso Siguiente (>)
+ * - Contador en vivo (Paso X/Y • MM:SS • Ejecutando/Pausado)
+ * Además dibuja un círculo rojo indicador (FLAG_NOT_TOUCHABLE) durante 500 ms antes de cada clic.
  */
 class LiveAuditOverlay(
     private val context: Context,
     private val onEmergencyStop: () -> Unit,
+    private val onTogglePause: () -> Unit = {},
+    private val onStepPrev: () -> Unit = {},
+    private val onStepNext: () -> Unit = {},
 ) {
     private val windowManager = context.getSystemService(WindowManager::class.java)
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private var barView: View? = null
     private var barParams: WindowManager.LayoutParams? = null
+    private var expandedRow: LinearLayout? = null
+    private var bubbleView: View? = null
+
+    private var stepTextView: TextView? = null
+    private var timerTextView: TextView? = null
     private var statusTextView: TextView? = null
+    private var statusDotView: View? = null
+    private var pauseBtnView: TextView? = null
     private var indicatorView: View? = null
+
+    private var isMinimized: Boolean = false
+    private var isPaused: Boolean = false
+    private var sessionStartMs: Long = 0L
+    private var currentStepNum: Int = 0
+    private var totalStepsCount: Int = 0
+    private var lastActionLabel: String = "Ejecutando"
+    private var savedBarX: Int = 0
+    private var savedBarY: Int = 0
+
+    private val timerTicker = object : Runnable {
+        override fun run() {
+            if (barView == null) return
+            updateTimerText()
+            mainHandler.postDelayed(this, 1_000L)
+        }
+    }
 
     private fun overlayWindowType(): Int {
         return if (Settings.canDrawOverlays(context)) {
@@ -46,154 +79,347 @@ class LiveAuditOverlay(
         }
     }
 
-    @SuppressLint("ClickableViewAccessibility")
     fun showOrUpdateBar(actionLabel: String) {
+        updateExecutionState(
+            step = currentStepNum,
+            total = totalStepsCount,
+            statusLabel = actionLabel,
+            paused = isPaused,
+        )
+    }
+
+    fun updateExecutionState(
+        step: Int,
+        total: Int,
+        statusLabel: String,
+        paused: Boolean = isPaused,
+    ) {
         mainHandler.post {
-            val wm = windowManager ?: return@post
-            if (barView != null) {
-                statusTextView?.text = actionLabel
-                return@post
+            currentStepNum = step.coerceAtLeast(0)
+            totalStepsCount = total.coerceAtLeast(0)
+            lastActionLabel = statusLabel
+            isPaused = paused
+
+            if (barView == null) {
+                createAndAttachBar()
             }
+            applyExecutionLabels()
+        }
+    }
 
-            val root = LinearLayout(context).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                val padH = dp(10f).toInt()
-                val padV = dp(7f).toInt()
-                setPadding(padH, padV, padH, padV)
-                background = GradientDrawable().apply {
-                    setColor(Color.parseColor("#EE0F172A"))
-                    cornerRadius = dp(14f)
-                    setStroke(dp(1.5f).toInt(), Color.parseColor("#EF4444"))
-                }
+    fun setPausedState(paused: Boolean) {
+        mainHandler.post {
+            isPaused = paused
+            applyExecutionLabels()
+        }
+    }
+
+    private fun applyExecutionLabels() {
+        val stepCounter = if (totalStepsCount > 0) {
+            "Paso $currentStepNum/$totalStepsCount"
+        } else {
+            "Paso $currentStepNum"
+        }
+        stepTextView?.text = stepCounter
+        statusTextView?.text = if (isPaused) {
+            "Pausado"
+        } else {
+            lastActionLabel.take(18).ifBlank { "Ejecutando" }
+        }
+        statusDotView?.background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(Color.parseColor(if (isPaused) "#FFB547" else "#D2F52C"))
+        }
+        pauseBtnView?.text = if (isPaused) "▶" else "❚❚"
+        pauseBtnView?.setTextColor(Color.parseColor(if (isPaused) "#D2F52C" else "#F1F5F9"))
+        updateTimerText()
+    }
+
+    private fun updateTimerText() {
+        val elapsedSec = ((System.currentTimeMillis() - sessionStartMs) / 1_000L).coerceAtLeast(0L)
+        val mins = elapsedSec / 60L
+        val secs = elapsedSec % 60L
+        timerTextView?.text = String.format("%02d:%02d", mins, secs)
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun createAndAttachBar() {
+        val wm = windowManager ?: return
+        sessionStartMs = System.currentTimeMillis()
+        isMinimized = false
+
+        val wrapper = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        // Burbuja circular (icono de Minimizar cuando está expandida / Restaurar cuando está minimizada)
+        val bubble = TextView(context).apply {
+            text = "⌖"
+            gravity = Gravity.CENTER
+            setTextColor(Color.parseColor("#D2F52C"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor("#F00A101C"))
+                setStroke(dp(2f).toInt(), Color.parseColor("#D2F52C"))
             }
+        }
+        val bubbleSize = dp(40f).toInt()
+        bubbleView = bubble
 
-            val dragHandle = TextView(context).apply {
-                text = "⋮⋮"
-                setTextColor(Color.parseColor("#94A3B8"))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-                setPadding(dp(2f).toInt(), 0, dp(8f).toInt(), 0)
+        // Contenedor principal expandido (pill oscuro estilo Image Clicker)
+        val pill = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            val padH = dp(6f).toInt()
+            val padV = dp(5f).toInt()
+            setPadding(padH, padV, dp(10f).toInt(), padV)
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#F00F172A"))
+                cornerRadius = dp(999f)
+                setStroke(dp(1.2f).toInt(), Color.parseColor("#2C3E5B"))
             }
-            root.addView(dragHandle)
+        }
+        expandedRow = pill
 
-            val dot = View(context).apply {
-                background = GradientDrawable().apply {
-                    shape = GradientDrawable.OVAL
-                    setColor(Color.parseColor("#EF4444"))
-                }
+        val pauseBtn = createCircleControlButton("❚❚", "#1B283E", "#F1F5F9") {
+            isPaused = !isPaused
+            applyExecutionLabels()
+            onTogglePause()
+        }
+        pauseBtnView = pauseBtn
+
+        val stopBtn = createCircleControlButton("■", "#4C1D1D", "#FF5C5C") {
+            dismissInternal()
+            onEmergencyStop()
+        }
+
+        val prevBtn = createCircleControlButton("‹", "#1B283E", "#F1F5F9") {
+            onStepPrev()
+        }
+
+        val nextBtn = createCircleControlButton("›", "#1B283E", "#F1F5F9") {
+            onStepNext()
+        }
+
+        // Columna de contador + reloj + estado
+        val infoCol = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8f).toInt(), 0, dp(2f).toInt(), 0)
+        }
+        val topInfoRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val stepTv = TextView(context).apply {
+            text = "Paso 0"
+            setTextColor(Color.parseColor("#D2F52C"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+            setPadding(0, 0, dp(6f).toInt(), 0)
+        }
+        val timerTv = TextView(context).apply {
+            text = "00:00"
+            setTextColor(Color.parseColor("#F1F5F9"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+        }
+        stepTextView = stepTv
+        timerTextView = timerTv
+        topInfoRow.addView(stepTv)
+        topInfoRow.addView(timerTv)
+
+        val bottomInfoRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val dot = View(context).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor("#D2F52C"))
             }
-            root.addView(
-                dot,
-                LinearLayout.LayoutParams(dp(9f).toInt(), dp(9f).toInt()).apply {
-                    marginEnd = dp(8f).toInt()
-                },
-            )
+        }
+        statusDotView = dot
+        val statusTv = TextView(context).apply {
+            text = "Ejecutando"
+            setTextColor(Color.parseColor("#CBD5E1"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+            maxLines = 1
+        }
+        statusTextView = statusTv
+        bottomInfoRow.addView(
+            dot,
+            LinearLayout.LayoutParams(dp(7f).toInt(), dp(7f).toInt()).apply {
+                marginEnd = dp(4f).toInt()
+            },
+        )
+        bottomInfoRow.addView(statusTv)
 
-            val tv = TextView(context).apply {
-                text = actionLabel
-                setTextColor(Color.parseColor("#F8FAFC"))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-                maxLines = 2
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    marginEnd = dp(8f).toInt()
-                }
+        infoCol.addView(topInfoRow)
+        infoCol.addView(bottomInfoRow)
+
+        val btnLp = {
+            LinearLayout.LayoutParams(dp(34f).toInt(), dp(34f).toInt()).apply {
+                marginStart = dp(4f).toInt()
             }
-            statusTextView = tv
-            root.addView(tv)
+        }
 
-            val stopBtn = Button(context).apply {
-                text = "DETENER"
-                isAllCaps = false
-                setTextColor(Color.WHITE)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-                setPadding(dp(12f).toInt(), dp(4f).toInt(), dp(12f).toInt(), dp(4f).toInt())
-                minHeight = dp(36f).toInt()
-                minimumHeight = dp(36f).toInt()
-                minWidth = 0
-                minimumWidth = 0
-                background = GradientDrawable().apply {
-                    setColor(Color.parseColor("#DC2626"))
-                    cornerRadius = dp(10f)
-                }
-                setOnClickListener {
-                    dismissInternal()
-                    onEmergencyStop()
-                }
+        pill.addView(bubble, LinearLayout.LayoutParams(bubbleSize, bubbleSize))
+        pill.addView(pauseBtn, btnLp())
+        pill.addView(stopBtn, btnLp())
+        pill.addView(prevBtn, btnLp())
+        pill.addView(nextBtn, btnLp())
+        pill.addView(infoCol)
+
+        wrapper.addView(pill)
+
+        val (screenW, screenH) = getScreenSize()
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            overlayWindowType(),
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = (screenW * 0.04f).roundToInt().coerceAtLeast(8)
+            y = (screenH * 0.06f).roundToInt().coerceAtLeast(dp(32f).toInt())
+        }
+        savedBarX = params.x
+        savedBarY = params.y
+
+        // Arrastrar toda la barra con el dedo
+        val barDragListener = makeDragListener(wm, wrapper, params, onTap = null)
+        pill.setOnTouchListener(barDragListener)
+        infoCol.setOnTouchListener(barDragListener)
+
+        // Burbuja: toque corto minimiza/restaura; arrastre mueve libremente
+        val bubbleDragListener = makeDragListener(wm, wrapper, params) {
+            toggleMinimize(wm, wrapper, params)
+        }
+        bubble.setOnTouchListener(bubbleDragListener)
+
+        runCatching {
+            wm.addView(wrapper, params)
+            barView = wrapper
+            barParams = params
+            mainHandler.removeCallbacks(timerTicker)
+            mainHandler.post(timerTicker)
+        }.onFailure { err ->
+            CycleStateHolder.appendLog("No se pudo mostrar barra flotante: ${err.localizedMessage}")
+        }
+    }
+
+    private fun toggleMinimize(
+        wm: WindowManager,
+        wrapper: LinearLayout,
+        params: WindowManager.LayoutParams,
+    ) {
+        val pill = expandedRow ?: return
+        val bubble = bubbleView ?: return
+        val (sw, sh) = getScreenSize()
+
+        isMinimized = !isMinimized
+        if (isMinimized) {
+            savedBarX = params.x
+            savedBarY = params.y
+            // Sacar controles y dejar únicamente la burbuja compacta en el borde
+            for (i in 1 until pill.childCount) {
+                pill.getChildAt(i).visibility = View.GONE
             }
-            root.addView(stopBtn)
-
-            val wrapper = LinearLayout(context).apply {
-                orientation = LinearLayout.VERTICAL
-                val margin = dp(10f).toInt()
-                setPadding(margin, 0, margin, 0)
-                addView(
-                    root,
-                    LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT,
-                        LinearLayout.LayoutParams.WRAP_CONTENT,
-                    ),
-                )
+            pill.setPadding(0, 0, 0, 0)
+            pill.background = null
+            params.x = if (params.x + bubble.width / 2 > sw / 2) {
+                (sw - dp(48f).toInt()).coerceAtLeast(0)
+            } else {
+                dp(6f).toInt()
             }
-
-            val (screenW, _) = getScreenSize()
-            val params = WindowManager.LayoutParams(
-                (screenW * 0.94f).roundToInt().coerceAtLeast(dp(240f).toInt()),
-                WindowManager.LayoutParams.WRAP_CONTENT,
-                overlayWindowType(),
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-                PixelFormat.TRANSLUCENT,
-            ).apply {
-                gravity = Gravity.TOP or Gravity.START
-                x = ((screenW - width) / 2).coerceAtLeast(0)
-                y = dp(34f).toInt()
+            params.y = params.y.coerceIn(dp(24f).toInt(), (sh - dp(60f).toInt()).coerceAtLeast(24))
+        } else {
+            for (i in 1 until pill.childCount) {
+                pill.getChildAt(i).visibility = View.VISIBLE
             }
+            pill.setPadding(dp(6f).toInt(), dp(5f).toInt(), dp(10f).toInt(), dp(5f).toInt())
+            pill.background = GradientDrawable().apply {
+                setColor(Color.parseColor("#F00F172A"))
+                cornerRadius = dp(999f)
+                setStroke(dp(1.2f).toInt(), Color.parseColor("#2C3E5B"))
+            }
+            params.x = savedBarX.coerceIn(0, (sw - dp(260f).toInt()).coerceAtLeast(0))
+            params.y = savedBarY.coerceIn(dp(24f).toInt(), (sh - dp(72f).toInt()).coerceAtLeast(24))
+        }
+        runCatching { wm.updateViewLayout(wrapper, params) }
+    }
 
-            val dragListener = object : View.OnTouchListener {
-                private var startX = 0
-                private var startY = 0
-                private var touchRawX = 0f
-                private var touchRawY = 0f
+    @SuppressLint("ClickableViewAccessibility")
+    private fun makeDragListener(
+        wm: WindowManager,
+        targetView: View,
+        params: WindowManager.LayoutParams,
+        onTap: (() -> Unit)?,
+    ): View.OnTouchListener {
+        return object : View.OnTouchListener {
+            private var startX = 0
+            private var startY = 0
+            private var downRawX = 0f
+            private var downRawY = 0f
+            private var moved = false
+            private val touchSlop = dp(6f)
 
-                override fun onTouch(v: View, event: MotionEvent): Boolean {
-                    val p = barParams ?: return false
-                    when (event.actionMasked) {
-                        MotionEvent.ACTION_DOWN -> {
-                            startX = p.x
-                            startY = p.y
-                            touchRawX = event.rawX
-                            touchRawY = event.rawY
-                            return true
-                        }
-                        MotionEvent.ACTION_MOVE -> {
-                            val (sw, sh) = getScreenSize()
-                            val dx = (event.rawX - touchRawX).roundToInt()
-                            val dy = (event.rawY - touchRawY).roundToInt()
-                            p.x = (startX + dx).coerceIn(0, (sw - wrapper.width).coerceAtLeast(0))
-                            p.y = (startY + dy).coerceIn(0, (sh - wrapper.height).coerceAtLeast(0))
-                            runCatching { wm.updateViewLayout(wrapper, p) }
-                            return true
-                        }
-                        else -> return false
+            override fun onTouch(v: View, event: MotionEvent): Boolean {
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        startX = params.x
+                        startY = params.y
+                        downRawX = event.rawX
+                        downRawY = event.rawY
+                        moved = false
+                        return true
                     }
+                    MotionEvent.ACTION_MOVE -> {
+                        val dx = event.rawX - downRawX
+                        val dy = event.rawY - downRawY
+                        if (abs(dx) > touchSlop || abs(dy) > touchSlop) {
+                            moved = true
+                        }
+                        val (sw, sh) = getScreenSize()
+                        params.x = (startX + dx.roundToInt()).coerceIn(0, (sw - targetView.width).coerceAtLeast(0))
+                        params.y = (startY + dy.roundToInt()).coerceIn(0, (sh - targetView.height).coerceAtLeast(0))
+                        runCatching { wm.updateViewLayout(targetView, params) }
+                        return true
+                    }
+                    MotionEvent.ACTION_UP -> {
+                        if (!moved && onTap != null) {
+                            onTap()
+                        }
+                        return true
+                    }
+                    else -> return false
                 }
-            }
-            dragHandle.setOnTouchListener(dragListener)
-            tv.setOnTouchListener(dragListener)
-            root.setOnTouchListener(dragListener)
-
-            runCatching {
-                wm.addView(wrapper, params)
-                barView = wrapper
-                barParams = params
-            }.onFailure { err ->
-                CycleStateHolder.appendLog("No se pudo mostrar barra flotante: ${err.localizedMessage}")
             }
         }
     }
 
+    private fun createCircleControlButton(
+        symbol: String,
+        bgHex: String,
+        textHex: String,
+        onClick: () -> Unit,
+    ): TextView = TextView(context).apply {
+        text = symbol
+        gravity = Gravity.CENTER
+        setTextColor(Color.parseColor(textHex))
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+        background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(Color.parseColor(bgHex))
+        }
+        setOnClickListener { onClick() }
+    }
+
     /**
-     * Dibuja un círculo rojo semitransparente (FLAG_NOT_TOUCHABLE) en (x,y) durante 600ms antes de tocar.
+     * Dibuja un círculo rojo semitransparente (FLAG_NOT_TOUCHABLE) en (x,y) durante 500ms antes de tocar.
      */
     suspend fun showGestureIndicatorAndWait(
         normX: Int,
@@ -251,12 +477,21 @@ class LiveAuditOverlay(
     }
 
     private fun dismissInternal() {
+        mainHandler.removeCallbacks(timerTicker)
         removeIndicatorInternal()
         val wm = windowManager
         barView?.let { v -> runCatching { wm?.removeView(v) } }
         barView = null
         barParams = null
+        expandedRow = null
+        bubbleView = null
+        stepTextView = null
+        timerTextView = null
         statusTextView = null
+        statusDotView = null
+        pauseBtnView = null
+        isMinimized = false
+        isPaused = false
     }
 
     private fun removeIndicatorInternal() {
@@ -293,11 +528,11 @@ class LiveAuditOverlay(
     ) : View(context) {
 
         private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(115, 239, 68, 68)
+            color = Color.argb(120, 239, 68, 68)
             style = Paint.Style.FILL
         }
         private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(240, 239, 68, 68)
+            color = Color.argb(245, 239, 68, 68)
             style = Paint.Style.STROKE
             strokeWidth = (radiusPx * 0.14f).roundToInt().toFloat().coerceAtLeast(3f)
         }
@@ -323,7 +558,7 @@ class LiveAuditOverlay(
     }
 
     companion object {
-        const val TAP_INDICATOR_DURATION_MS = 600L
+        const val TAP_INDICATOR_DURATION_MS = 500L
         const val FIND_IMAGE_INDICATOR_MS = 500L
     }
 }

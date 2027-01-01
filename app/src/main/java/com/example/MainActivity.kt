@@ -184,7 +184,7 @@ fun AdAgentApp(
                                 onSaveApiKey = viewModel::saveApiKey,
                                 onOpenAddGameDialog = { showAddGameDialog = true },
                                 onToggleGame = viewModel::toggleGame,
-                                onUpdateGameInstructions = viewModel::updateGameInstructions,
+                                onUpdateGameProfileSettings = viewModel::updateGameProfileSettings,
                                 onOpenRouteEditor = viewModel::openRouteEditor,
                                 onTestRoute = viewModel::testFixedRoute,
                                 onRemoveGame = viewModel::removeGame,
