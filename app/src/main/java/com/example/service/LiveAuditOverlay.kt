@@ -11,7 +11,9 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.util.TypedValue
+import android.annotation.SuppressLint
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.widget.Button
@@ -21,8 +23,8 @@ import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
 /**
- * Barra flotante superior en vivo con botón rojo "DETENER" y círculo rojo semitransparente
- * indicador de toque (FLAG_NOT_TOUCHABLE) mostrado 600ms antes de cada dispatchGesture.
+ * Barra flotante arrastrable en vivo con botón rojo "DETENER" y círculo rojo semitransparente
+ * indicador de toque (FLAG_NOT_TOUCHABLE) mostrado antes de cada dispatchGesture.
  */
 class LiveAuditOverlay(
     private val context: Context,
@@ -32,6 +34,7 @@ class LiveAuditOverlay(
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private var barView: View? = null
+    private var barParams: WindowManager.LayoutParams? = null
     private var statusTextView: TextView? = null
     private var indicatorView: View? = null
 
@@ -43,6 +46,7 @@ class LiveAuditOverlay(
         }
     }
 
+    @SuppressLint("ClickableViewAccessibility")
     fun showOrUpdateBar(actionLabel: String) {
         mainHandler.post {
             val wm = windowManager ?: return@post
@@ -54,8 +58,8 @@ class LiveAuditOverlay(
             val root = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                val padH = dp(12f).toInt()
-                val padV = dp(8f).toInt()
+                val padH = dp(10f).toInt()
+                val padV = dp(7f).toInt()
                 setPadding(padH, padV, padH, padV)
                 background = GradientDrawable().apply {
                     setColor(Color.parseColor("#EE0F172A"))
@@ -63,6 +67,14 @@ class LiveAuditOverlay(
                     setStroke(dp(1.5f).toInt(), Color.parseColor("#EF4444"))
                 }
             }
+
+            val dragHandle = TextView(context).apply {
+                text = "⋮⋮"
+                setTextColor(Color.parseColor("#94A3B8"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+                setPadding(dp(2f).toInt(), 0, dp(8f).toInt(), 0)
+            }
+            root.addView(dragHandle)
 
             val dot = View(context).apply {
                 background = GradientDrawable().apply {
@@ -95,8 +107,8 @@ class LiveAuditOverlay(
                 setTextColor(Color.WHITE)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
                 setPadding(dp(12f).toInt(), dp(4f).toInt(), dp(12f).toInt(), dp(4f).toInt())
-                minHeight = dp(34f).toInt()
-                minimumHeight = dp(34f).toInt()
+                minHeight = dp(36f).toInt()
+                minimumHeight = dp(36f).toInt()
                 minWidth = 0
                 minimumWidth = 0
                 background = GradientDrawable().apply {
@@ -123,21 +135,57 @@ class LiveAuditOverlay(
                 )
             }
 
+            val (screenW, _) = getScreenSize()
             val params = WindowManager.LayoutParams(
-                WindowManager.LayoutParams.MATCH_PARENT,
+                (screenW * 0.94f).roundToInt().coerceAtLeast(dp(240f).toInt()),
                 WindowManager.LayoutParams.WRAP_CONTENT,
                 overlayWindowType(),
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                     WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                 PixelFormat.TRANSLUCENT,
             ).apply {
-                gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                gravity = Gravity.TOP or Gravity.START
+                x = ((screenW - width) / 2).coerceAtLeast(0)
                 y = dp(34f).toInt()
             }
+
+            val dragListener = object : View.OnTouchListener {
+                private var startX = 0
+                private var startY = 0
+                private var touchRawX = 0f
+                private var touchRawY = 0f
+
+                override fun onTouch(v: View, event: MotionEvent): Boolean {
+                    val p = barParams ?: return false
+                    when (event.actionMasked) {
+                        MotionEvent.ACTION_DOWN -> {
+                            startX = p.x
+                            startY = p.y
+                            touchRawX = event.rawX
+                            touchRawY = event.rawY
+                            return true
+                        }
+                        MotionEvent.ACTION_MOVE -> {
+                            val (sw, sh) = getScreenSize()
+                            val dx = (event.rawX - touchRawX).roundToInt()
+                            val dy = (event.rawY - touchRawY).roundToInt()
+                            p.x = (startX + dx).coerceIn(0, (sw - wrapper.width).coerceAtLeast(0))
+                            p.y = (startY + dy).coerceIn(0, (sh - wrapper.height).coerceAtLeast(0))
+                            runCatching { wm.updateViewLayout(wrapper, p) }
+                            return true
+                        }
+                        else -> return false
+                    }
+                }
+            }
+            dragHandle.setOnTouchListener(dragListener)
+            tv.setOnTouchListener(dragListener)
+            root.setOnTouchListener(dragListener)
 
             runCatching {
                 wm.addView(wrapper, params)
                 barView = wrapper
+                barParams = params
             }.onFailure { err ->
                 CycleStateHolder.appendLog("No se pudo mostrar barra flotante: ${err.localizedMessage}")
             }
@@ -207,6 +255,7 @@ class LiveAuditOverlay(
         val wm = windowManager
         barView?.let { v -> runCatching { wm?.removeView(v) } }
         barView = null
+        barParams = null
         statusTextView = null
     }
 
@@ -275,5 +324,6 @@ class LiveAuditOverlay(
 
     companion object {
         const val TAP_INDICATOR_DURATION_MS = 600L
+        const val FIND_IMAGE_INDICATOR_MS = 500L
     }
 }

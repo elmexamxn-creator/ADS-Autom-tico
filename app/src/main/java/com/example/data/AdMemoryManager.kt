@@ -1,9 +1,12 @@
 package com.example.data
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -15,7 +18,17 @@ data class LocalRouteStep(
     val x2: Int = 0,
     val y2: Int = 0,
     val delayMs: Long = 2_000L,
-)
+    val label: String = "",
+    val imagePath: String = "",
+    val similarityPercent: Int = DEFAULT_SIMILARITY_PERCENT,
+    val optionalSkip: Boolean = false,
+) {
+    companion object {
+        const val MIN_SIMILARITY_PERCENT = 70
+        const val MAX_SIMILARITY_PERCENT = 99
+        const val DEFAULT_SIMILARITY_PERCENT = 85
+    }
+}
 
 data class AdPattern(
     val adSignature: String,
@@ -47,8 +60,52 @@ data class GameRouteMemory(
 
 class AdMemoryManager(context: Context) {
 
-    private val memoryFile = File(context.applicationContext.filesDir, MEMORY_FILE_NAME)
+    private val appContext = context.applicationContext
+    private val memoryFile = File(appContext.filesDir, MEMORY_FILE_NAME)
+    private val templatesDir = File(appContext.filesDir, TEMPLATES_DIR_NAME)
     private val dateFormatter = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
+
+    fun saveTemplateBitmap(packageName: String, bitmap: Bitmap): String {
+        if (!templatesDir.exists()) {
+            templatesDir.mkdirs()
+        }
+        val safePkg = packageName.lowercase(Locale.US)
+            .replace(Regex("[^a-z0-9_]"), "_")
+            .take(40)
+            .ifBlank { "game" }
+        val file = File(templatesDir, "${safePkg}_${System.currentTimeMillis()}.png")
+        return runCatching {
+            FileOutputStream(file).use { out ->
+                bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+            }
+            file.absolutePath
+        }.getOrElse { "" }
+    }
+
+    fun loadTemplateBitmap(imagePath: String): Bitmap? {
+        if (imagePath.isBlank()) return null
+        val file = File(imagePath)
+        if (!file.exists() || !file.isFile) return null
+        return runCatching { BitmapFactory.decodeFile(file.absolutePath) }.getOrNull()
+    }
+
+    fun deleteTemplateFile(imagePath: String) {
+        if (imagePath.isBlank()) return
+        runCatching {
+            val file = File(imagePath)
+            if (file.exists() && file.parentFile?.absolutePath == templatesDir.absolutePath) {
+                file.delete()
+            }
+        }
+    }
+
+    private fun deleteAllTemplateFiles() {
+        runCatching {
+            if (templatesDir.exists()) {
+                templatesDir.listFiles()?.forEach { f -> f.delete() }
+            }
+        }
+    }
 
     @Synchronized
     fun getAllPatterns(): List<AdPattern> {
@@ -218,6 +275,10 @@ class AdMemoryManager(context: Context) {
     fun deleteFixedUserRoute(packageName: String) {
         val cleanPkg = packageName.trim()
         val root = readRootObject()
+        val existingSteps = getFixedUserRoute(cleanPkg)
+        existingSteps.forEach { step ->
+            if (step.imagePath.isNotBlank()) deleteTemplateFile(step.imagePath)
+        }
         val routes = getAllGameRoutes().map { route ->
             if (route.packageName.equals(cleanPkg, ignoreCase = true)) {
                 route.copy(fixedUserRoute = emptyList())
@@ -509,6 +570,7 @@ class AdMemoryManager(context: Context) {
 
     @Synchronized
     fun clearMemory() {
+        deleteAllTemplateFiles()
         val emptyRoot = JSONObject().apply {
             put(KEY_PATTERNS, JSONArray())
             put(KEY_GAME_ROUTES, JSONArray())
@@ -604,6 +666,18 @@ class AdMemoryManager(context: Context) {
             put("y2", step.y2)
         }
         put("delay_ms", step.delayMs)
+        if (step.label.isNotBlank()) put("label", step.label)
+        if (step.imagePath.isNotBlank()) put("image_path", step.imagePath)
+        if (step.action == "find_image") {
+            put(
+                "similarity_percent",
+                step.similarityPercent.coerceIn(
+                    LocalRouteStep.MIN_SIMILARITY_PERCENT,
+                    LocalRouteStep.MAX_SIMILARITY_PERCENT,
+                ),
+            )
+            put("optional_skip", step.optionalSkip)
+        }
     }
 
     private fun decodeSingleStep(obj: JSONObject?): LocalRouteStep? {
@@ -617,6 +691,11 @@ class AdMemoryManager(context: Context) {
             x2 = obj.optInt("x2", 0).coerceIn(0, 1000),
             y2 = obj.optInt("y2", 0).coerceIn(0, 1000),
             delayMs = obj.optLong("delay_ms", 2_000L).coerceIn(200L, MAX_STEP_DELAY_MS),
+            label = obj.optString("label", "").trim(),
+            imagePath = obj.optString("image_path", "").trim(),
+            similarityPercent = obj.optInt("similarity_percent", LocalRouteStep.DEFAULT_SIMILARITY_PERCENT)
+                .coerceIn(LocalRouteStep.MIN_SIMILARITY_PERCENT, LocalRouteStep.MAX_SIMILARITY_PERCENT),
+            optionalSkip = obj.optBoolean("optional_skip", false),
         )
     }
 
@@ -648,6 +727,7 @@ class AdMemoryManager(context: Context) {
 
     companion object {
         const val MEMORY_FILE_NAME = "ads_memory.json"
+        const val TEMPLATES_DIR_NAME = "route_templates"
         const val MAX_SUMMARY_PATTERNS = 10
         const val TRUSTED_SUCCESS_THRESHOLD = 1
         const val MAX_STEP_DELAY_MS = 120_000L
@@ -681,6 +761,11 @@ class AdMemoryManager(context: Context) {
                     "back" -> "BACK"
                     "tap" -> "TAP(${step.x},${step.y})"
                     "swipe" -> "SWIPE(${step.x},${step.y},${step.x2},${step.y2})"
+                    "find_image" -> {
+                        val tag = step.label.ifBlank { "imagen" }
+                        val opt = if (step.optionalSkip) ",opc" else ""
+                        "IMG($tag,${step.similarityPercent}%$opt)"
+                    }
                     else -> step.action.uppercase()
                 }
             }

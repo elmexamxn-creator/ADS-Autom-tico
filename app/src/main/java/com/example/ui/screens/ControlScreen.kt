@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -42,7 +41,6 @@ import androidx.compose.material.icons.outlined.BatteryChargingFull
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.EditNote
-import androidx.compose.material.icons.outlined.FiberManualRecord
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.Notifications
@@ -51,7 +49,6 @@ import androidx.compose.material.icons.outlined.SportsEsports
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -91,7 +88,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
-import com.example.data.AdMemoryManager
 import com.example.data.GameRouteMemory
 import com.example.data.GameTarget
 import com.example.data.PreferencesManager
@@ -113,10 +109,8 @@ fun ControlScreen(
     onOpenAddGameDialog: () -> Unit,
     onToggleGame: (GameTarget, Boolean) -> Unit,
     onUpdateGameInstructions: (GameTarget, String) -> Unit,
-    onRecordRoute: (GameTarget) -> Unit,
+    onOpenRouteEditor: (GameTarget) -> Unit,
     onTestRoute: (GameTarget) -> Unit,
-    onSaveFixedRoute: (GameTarget, String, String) -> String?,
-    onDeleteFixedRoute: (GameTarget) -> Unit,
     onRemoveGame: (GameTarget) -> Unit,
     onLaunchGame: (String) -> Unit,
     onEnableCycle: () -> Unit,
@@ -176,10 +170,8 @@ fun ControlScreen(
                 onAddGameClick = onOpenAddGameDialog,
                 onToggleGame = onToggleGame,
                 onUpdateGameInstructions = onUpdateGameInstructions,
-                onRecordRoute = onRecordRoute,
+                onOpenRouteEditor = onOpenRouteEditor,
                 onTestRoute = onTestRoute,
-                onSaveFixedRoute = onSaveFixedRoute,
-                onDeleteFixedRoute = onDeleteFixedRoute,
                 onRemoveGame = onRemoveGame,
                 onLaunchGame = onLaunchGame,
             )
@@ -596,10 +588,8 @@ private fun DynamicGamesCard(
     onAddGameClick: () -> Unit,
     onToggleGame: (GameTarget, Boolean) -> Unit,
     onUpdateGameInstructions: (GameTarget, String) -> Unit,
-    onRecordRoute: (GameTarget) -> Unit,
+    onOpenRouteEditor: (GameTarget) -> Unit,
     onTestRoute: (GameTarget) -> Unit,
-    onSaveFixedRoute: (GameTarget, String, String) -> String?,
-    onDeleteFixedRoute: (GameTarget) -> Unit,
     onRemoveGame: (GameTarget) -> Unit,
     onLaunchGame: (String) -> Unit,
 ) {
@@ -608,7 +598,6 @@ private fun DynamicGamesCard(
         gameRoutes.associateBy { it.packageName.lowercase() }
     }
     var editingGame by remember { mutableStateOf<GameTarget?>(null) }
-    var editingFixedRouteGame by remember { mutableStateOf<GameTarget?>(null) }
 
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -692,7 +681,7 @@ private fun DynamicGamesCard(
                         icon = appIcons[game.packageName],
                         onToggle = { checked -> onToggleGame(game, checked) },
                         onTestRoute = { onTestRoute(game) },
-                        onEditFixedRoute = { editingFixedRouteGame = game },
+                        onEditFixedRoute = { onOpenRouteEditor(game) },
                         onEditRules = { editingGame = game },
                         onLaunch = { onLaunchGame(game.packageName) },
                         onRemove = { onRemoveGame(game) },
@@ -714,28 +703,6 @@ private fun DynamicGamesCard(
                 editingGame = null
             },
             onDismiss = { editingGame = null },
-        )
-    }
-
-    val routeTarget = editingFixedRouteGame
-    if (routeTarget != null) {
-        FixedRouteEditorDialog(
-            game = routeTarget,
-            route = routesByPkg[routeTarget.packageName.lowercase()],
-            onRecordOverlay = {
-                editingFixedRouteGame = null
-                onRecordRoute(routeTarget)
-            },
-            onSave = { script, adCoords ->
-                val error = onSaveFixedRoute(routeTarget, script, adCoords)
-                if (error == null) editingFixedRouteGame = null
-                error
-            },
-            onDelete = {
-                onDeleteFixedRoute(routeTarget)
-                editingFixedRouteGame = null
-            },
-            onDismiss = { editingFixedRouteGame = null },
         )
     }
 }
@@ -952,174 +919,6 @@ private fun GameRowItem(
             }
         }
     }
-}
-
-@Composable
-private fun FixedRouteEditorDialog(
-    game: GameTarget,
-    route: GameRouteMemory?,
-    onRecordOverlay: () -> Unit,
-    onSave: (script: String, adCoords: String) -> String?,
-    onDelete: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val initialScript = remember(route) {
-        route?.fixedUserRoute?.takeIf { it.isNotEmpty() }
-            ?.let { AdMemoryManager.formatRouteScript(it) }
-            .orEmpty()
-    }
-    val initialAdCoords = remember(route) {
-        route?.adButtonCoords?.takeIf { it.isNotBlank() }
-            ?: route?.adButtonTap?.let { "(${it.x},${it.y})" }.orEmpty()
-    }
-    var scriptText by remember(game.packageName) { mutableStateOf(initialScript) }
-    var adCoordsText by remember(game.packageName) { mutableStateOf(initialAdCoords) }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
-
-    fun appendStep(token: String) {
-        scriptText = if (scriptText.isBlank()) token else "${scriptText.trim()} -> $token"
-        errorMessage = null
-    }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(text = stringResource(R.string.fixed_route_dialog_title))
-                Text(
-                    text = game.displayName,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.secondary,
-                )
-            }
-        },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                FilledTonalButton(
-                    onClick = onRecordOverlay,
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("record_route_overlay_button"),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.FiberManualRecord,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Spacer(modifier = Modifier.size(8.dp))
-                    Text(stringResource(R.string.btn_record_overlay))
-                }
-
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-                Text(
-                    text = stringResource(R.string.fixed_route_dialog_hint),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    AssistChip(
-                        onClick = { appendStep("WAIT 15s") },
-                        label = { Text("+ WAIT 15s") },
-                    )
-                    AssistChip(
-                        onClick = { appendStep("BACK") },
-                        label = { Text("+ BACK") },
-                    )
-                    AssistChip(
-                        onClick = { appendStep("TAP(500,500)") },
-                        label = { Text("+ TAP") },
-                    )
-                    AssistChip(
-                        onClick = { appendStep("SWIPE(850,500,150,500)") },
-                        label = { Text("+ SWIPE") },
-                    )
-                }
-
-                OutlinedTextField(
-                    value = scriptText,
-                    onValueChange = {
-                        scriptText = it
-                        errorMessage = null
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(140.dp)
-                        .testTag("fixed_route_script_input"),
-                    label = { Text(stringResource(R.string.fixed_route_script_label)) },
-                    placeholder = { Text(stringResource(R.string.fixed_route_script_placeholder)) },
-                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFontFamily),
-                    maxLines = 8,
-                )
-
-                OutlinedTextField(
-                    value = adCoordsText,
-                    onValueChange = {
-                        adCoordsText = it
-                        errorMessage = null
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("fixed_route_ad_coords_input"),
-                    singleLine = true,
-                    label = { Text(stringResource(R.string.fixed_route_ad_coords_label)) },
-                    placeholder = { Text(stringResource(R.string.fixed_route_ad_coords_hint)) },
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFontFamily),
-                )
-
-                if (!errorMessage.isNullOrBlank()) {
-                    Text(
-                        text = errorMessage.orEmpty(),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                }
-
-                if (route?.fixedUserRoute?.isNotEmpty() == true) {
-                    TextButton(
-                        onClick = onDelete,
-                        modifier = Modifier.testTag("delete_fixed_route_button"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Delete,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Spacer(modifier = Modifier.size(4.dp))
-                        Text(
-                            text = stringResource(R.string.clear_fixed_route),
-                            color = MaterialTheme.colorScheme.error,
-                        )
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = { errorMessage = onSave(scriptText, adCoordsText) },
-                modifier = Modifier.testTag("save_fixed_route_button"),
-            ) {
-                Text(stringResource(R.string.save_fixed_route))
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.cancel))
-            }
-        },
-    )
 }
 
 @Composable

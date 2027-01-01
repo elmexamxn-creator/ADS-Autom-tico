@@ -60,6 +60,7 @@ import com.example.ui.components.AppPickerDialog
 import com.example.ui.screens.AuditScreen
 import com.example.ui.screens.ControlScreen
 import com.example.ui.screens.MemoryScreen
+import com.example.ui.screens.RouteEditorScreen
 import com.example.ui.screens.VisionScreen
 import com.example.ui.theme.AdAgentTheme
 import com.example.ui.theme.ObsidianBg
@@ -111,7 +112,13 @@ fun AdAgentApp(
         viewModel.clearSnackbar()
     }
 
-    BackHandler(enabled = uiState.selectedTab != AdAgentTab.CONTROL) {
+    val editingGame = uiState.editingRouteGame
+
+    BackHandler(enabled = editingGame != null) {
+        viewModel.closeRouteEditor()
+    }
+
+    BackHandler(enabled = editingGame == null && uiState.selectedTab != AdAgentTab.CONTROL) {
         viewModel.selectTab(AdAgentTab.CONTROL)
     }
 
@@ -124,7 +131,7 @@ fun AdAgentApp(
             contentWindowInsets = WindowInsets.safeDrawing,
             snackbarHost = { SnackbarHost(snackbarHostState) },
             bottomBar = {
-                if (!useRail) {
+                if (!useRail && editingGame == null) {
                     AdAgentBottomBar(
                         selectedTab = uiState.selectedTab,
                         onSelectTab = viewModel::selectTab,
@@ -132,37 +139,59 @@ fun AdAgentApp(
                 }
             },
         ) { innerPadding ->
-            Row(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding),
-            ) {
-                if (useRail) {
-                    AdAgentNavRail(
-                        selectedTab = uiState.selectedTab,
-                        onSelectTab = viewModel::selectTab,
-                    )
+            if (editingGame != null) {
+                val activeRoute = remember(uiState.gameRoutes, editingGame.packageName) {
+                    uiState.gameRoutes.firstOrNull {
+                        it.packageName.equals(editingGame.packageName, ignoreCase = true)
+                    }
                 }
-                Box(modifier = Modifier.weight(1f)) {
-                    when (uiState.selectedTab) {
-                        AdAgentTab.CONTROL -> ControlScreen(
-                            state = uiState,
-                            cycleState = cycleState,
-                            onApiKeyChanged = viewModel::onApiKeyChanged,
-                            onModelSelected = viewModel::onModelSelected,
-                            onSaveApiKey = viewModel::saveApiKey,
-                            onOpenAddGameDialog = { showAddGameDialog = true },
-                            onToggleGame = viewModel::toggleGame,
-                            onUpdateGameInstructions = viewModel::updateGameInstructions,
-                            onRecordRoute = viewModel::startRecordingRoute,
-                            onTestRoute = viewModel::testFixedRoute,
-                            onSaveFixedRoute = viewModel::saveFixedUserRoute,
-                            onDeleteFixedRoute = viewModel::deleteFixedUserRoute,
-                            onRemoveGame = viewModel::removeGame,
-                            onLaunchGame = viewModel::launchGame,
-                            onEnableCycle = viewModel::enableHourlyCycle,
-                            onStopCycle = viewModel::stopHourlyCycle,
-                            onRunCycleNow = viewModel::runSingleCycleNow,
+                RouteEditorScreen(
+                    game = editingGame,
+                    route = activeRoute,
+                    loadTemplateBitmap = viewModel::loadTemplateBitmap,
+                    onSaveSteps = { steps, adCoords ->
+                        viewModel.saveFixedRouteSteps(editingGame, steps, adCoords)
+                    },
+                    onDeleteTemplateFile = viewModel::deleteTemplateFile,
+                    onDeleteRoute = { viewModel.deleteFixedUserRoute(editingGame) },
+                    onRecordLive = { viewModel.startRecordingRoute(editingGame) },
+                    onTestRoute = { viewModel.testFixedRoute(editingGame) },
+                    onTestSingleStep = { step -> viewModel.testSingleRouteStep(editingGame, step) },
+                    onBack = viewModel::closeRouteEditor,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding),
+                )
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding),
+                ) {
+                    if (useRail) {
+                        AdAgentNavRail(
+                            selectedTab = uiState.selectedTab,
+                            onSelectTab = viewModel::selectTab,
+                        )
+                    }
+                    Box(modifier = Modifier.weight(1f)) {
+                        when (uiState.selectedTab) {
+                            AdAgentTab.CONTROL -> ControlScreen(
+                                state = uiState,
+                                cycleState = cycleState,
+                                onApiKeyChanged = viewModel::onApiKeyChanged,
+                                onModelSelected = viewModel::onModelSelected,
+                                onSaveApiKey = viewModel::saveApiKey,
+                                onOpenAddGameDialog = { showAddGameDialog = true },
+                                onToggleGame = viewModel::toggleGame,
+                                onUpdateGameInstructions = viewModel::updateGameInstructions,
+                                onOpenRouteEditor = viewModel::openRouteEditor,
+                                onTestRoute = viewModel::testFixedRoute,
+                                onRemoveGame = viewModel::removeGame,
+                                onLaunchGame = viewModel::launchGame,
+                                onEnableCycle = viewModel::enableHourlyCycle,
+                                onStopCycle = viewModel::stopHourlyCycle,
+                                onRunCycleNow = viewModel::runSingleCycleNow,
                             onOpenAccessibilitySettings = viewModel::openAccessibilitySettings,
                             onOpenOverlaySettings = viewModel::openOverlaySettings,
                             onOpenExactAlarmSettings = viewModel::openExactAlarmSettings,
@@ -201,6 +230,7 @@ fun AdAgentApp(
                                 viewModel.showMessage("JSON copiado al portapapeles")
                             },
                         )
+                        }
                     }
                 }
             }

@@ -20,6 +20,7 @@ import com.example.data.AdPattern
 import com.example.data.AgentConfig
 import com.example.data.GameRouteMemory
 import com.example.data.GameTarget
+import com.example.data.LocalRouteStep
 import com.example.data.PreferencesManager
 import com.example.receiver.HourlyAlarmReceiver
 import com.example.service.AdAgentAccessibilityService
@@ -57,6 +58,7 @@ data class AdAgentUiState(
     val notificationsGranted: Boolean = true,
     val installedApps: List<LaunchableApp> = emptyList(),
     val appIcons: Map<String, ImageBitmap> = emptyMap(),
+    val editingRouteGame: GameTarget? = null,
     val snackbarMessage: String? = null,
 )
 
@@ -259,6 +261,68 @@ class AdAgentViewModel(application: Application) : AndroidViewModel(application)
             it.copy(snackbarMessage = "Ruta fija guardada para ${game.displayName} (${steps.size} pasos)")
         }
         return null
+    }
+
+    fun openRouteEditor(game: GameTarget) {
+        refreshMemory()
+        _uiState.update { it.copy(editingRouteGame = game) }
+    }
+
+    fun closeRouteEditor() {
+        refreshMemory()
+        _uiState.update { it.copy(editingRouteGame = null) }
+    }
+
+    fun loadTemplateBitmap(imagePath: String): Bitmap? {
+        return memoryManager.loadTemplateBitmap(imagePath)
+    }
+
+    fun deleteTemplateFile(imagePath: String) {
+        memoryManager.deleteTemplateFile(imagePath)
+    }
+
+    fun saveFixedRouteSteps(
+        game: GameTarget,
+        steps: List<LocalRouteStep>,
+        adCoordsRaw: String,
+    ): String? {
+        val normalizedAdCoords = if (adCoordsRaw.isBlank()) {
+            ""
+        } else {
+            AdMemoryManager.normalizeCoordsInput(adCoordsRaw).ifBlank {
+                return "Coordenadas de \"Ver anuncio\" inválidas. Usa el formato (x,y), ej. (760,420)."
+            }
+        }
+        memoryManager.saveFixedUserRoute(
+            packageName = game.packageName,
+            gameName = game.displayName,
+            steps = steps,
+            adButtonCoords = normalizedAdCoords,
+        )
+        refreshMemory()
+        return null
+    }
+
+    fun testSingleRouteStep(game: GameTarget, step: LocalRouteStep) {
+        val app = getApplication<Application>()
+        val service = AdAgentAccessibilityService.instance
+        if (!AdAgentAccessibilityService.isServiceEnabled(app) || service == null) {
+            _uiState.update {
+                it.copy(snackbarMessage = "Activa el Servicio de Accesibilidad antes de probar este paso.")
+            }
+            return
+        }
+        val launched = service.testSingleRouteStep(game.packageName, game.displayName, step)
+        val stepName = step.label.ifBlank { step.action.uppercase() }
+        _uiState.update {
+            it.copy(
+                snackbarMessage = if (launched) {
+                    "Probando \"$stepName\" en ${game.displayName} (0 tokens)…"
+                } else {
+                    "No se pudo abrir ${game.displayName} para probar el paso."
+                }
+            )
+        }
     }
 
     fun deleteFixedUserRoute(game: GameTarget) {
