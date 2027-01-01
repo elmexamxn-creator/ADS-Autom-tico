@@ -18,9 +18,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.FactCheck
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Radar
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.outlined.FactCheck
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.Radar
 import androidx.compose.material.icons.outlined.Tune
@@ -55,6 +57,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.ui.AdAgentTab
 import com.example.ui.AdAgentViewModel
 import com.example.ui.components.AppPickerDialog
+import com.example.ui.screens.AuditScreen
 import com.example.ui.screens.ControlScreen
 import com.example.ui.screens.MemoryScreen
 import com.example.ui.screens.VisionScreen
@@ -161,6 +164,7 @@ fun AdAgentApp(
                             onStopCycle = viewModel::stopHourlyCycle,
                             onRunCycleNow = viewModel::runSingleCycleNow,
                             onOpenAccessibilitySettings = viewModel::openAccessibilitySettings,
+                            onOpenOverlaySettings = viewModel::openOverlaySettings,
                             onOpenExactAlarmSettings = viewModel::openExactAlarmSettings,
                             onOpenBatterySettings = viewModel::openBatteryOptimizationSettings,
                             onRequestNotifications = {
@@ -179,6 +183,11 @@ fun AdAgentApp(
                             onOpenAccessibilitySettings = viewModel::openAccessibilitySettings,
                             onRunCycleNow = viewModel::runSingleCycleNow,
                             onStopCycle = viewModel::stopHourlyCycle,
+                        )
+
+                        AdAgentTab.AUDIT -> AuditScreen(
+                            entries = cycleState.auditEntries,
+                            onClearAllHistoryAndRoutes = viewModel::clearAllHistoryAndOldRoutes,
                         )
 
                         AdAgentTab.MEMORY -> MemoryScreen(
@@ -262,11 +271,13 @@ private fun AdAgentNavRail(
 private fun tabLabel(tab: AdAgentTab): String = when (tab) {
     AdAgentTab.CONTROL -> stringResource(R.string.nav_control)
     AdAgentTab.VISION -> stringResource(R.string.nav_vision)
+    AdAgentTab.AUDIT -> stringResource(R.string.nav_audit)
     AdAgentTab.MEMORY -> stringResource(R.string.nav_memory)
 }
 
 private fun tabIcon(tab: AdAgentTab, selected: Boolean) = when (tab) {
     AdAgentTab.CONTROL -> if (selected) Icons.Filled.Tune else Icons.Outlined.Tune
     AdAgentTab.VISION -> if (selected) Icons.Filled.Radar else Icons.Outlined.Radar
+    AdAgentTab.AUDIT -> if (selected) Icons.Filled.FactCheck else Icons.Outlined.FactCheck
     AdAgentTab.MEMORY -> if (selected) Icons.Filled.Memory else Icons.Outlined.Memory
 }

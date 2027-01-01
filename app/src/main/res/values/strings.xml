@@ -5,6 +5,7 @@
     <!-- Navigation -->
     <string name="nav_control">Control</string>
     <string name="nav_vision">En vivo</string>
+    <string name="nav_audit">Auditoría</string>
     <string name="nav_memory">Memoria</string>
 
     <!-- Header & Status -->
@@ -91,6 +92,9 @@
     <string name="notifications_title">Notificaciones</string>
     <string name="notifications_granted">Activas</string>
     <string name="notifications_pending">Permitir</string>
+    <string name="overlay_title">Superposición en pantalla</string>
+    <string name="overlay_granted">Activa</string>
+    <string name="overlay_pending">Pendiente</string>
 
     <!-- Cycle Actions -->
     <string name="actions_title">Control autónomo</string>
@@ -153,6 +157,16 @@
     <string name="cd_delete_pattern">Eliminar patrón</string>
     <string name="cd_copy_json">Copiar JSON</string>
     <string name="json_copied_msg">JSON copiado al portapapeles</string>
+
+    <!-- Audit Screen -->
+    <string name="audit_title">Auditoría visual</string>
+    <string name="audit_subtitle">Últimas %1$d / 15 acciones cronológicas del último ciclo</string>
+    <string name="btn_clear_audit_and_routes">Limpiar todo el historial y rutas viejas</string>
+    <string name="confirm_clear_audit_title">¿Limpiar historial y rutas viejas?</string>
+    <string name="confirm_clear_audit_body">Se borrarán las capturas de auditoría, el registro, ads_memory.json (rutas fijas, rutas viejas y patrones) y las reglas guardadas en SharedPreferences. Se conservará tu API Key.</string>
+    <string name="audit_empty_title">Sin acciones auditadas aún</string>
+    <string name="audit_empty_body">Ejecuta un ciclo o pulsa "Probar ruta" en un juego para ver aquí las miniaturas con el círculo rojo exacto donde tocó el agente.</string>
+    <string name="cd_audit_thumbnail">Miniatura de captura auditada con marcador rojo</string>
 
     <!-- Notifications -->
     <string name="notif_channel_name">Ciclos de AdAgent</string>

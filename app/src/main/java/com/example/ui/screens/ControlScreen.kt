@@ -44,6 +44,7 @@ import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.FiberManualRecord
 import androidx.compose.material.icons.outlined.Key
+import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Save
 import androidx.compose.material.icons.outlined.SportsEsports
@@ -122,6 +123,7 @@ fun ControlScreen(
     onStopCycle: () -> Unit,
     onRunCycleNow: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
+    onOpenOverlaySettings: () -> Unit,
     onOpenExactAlarmSettings: () -> Unit,
     onOpenBatterySettings: () -> Unit,
     onRequestNotifications: () -> Unit,
@@ -156,10 +158,12 @@ fun ControlScreen(
 
             SystemPermissionsCard(
                 accessibilityEnabled = state.accessibilityEnabled,
+                overlayGranted = state.canDrawOverlays,
                 exactAlarmGranted = state.canScheduleExactAlarm,
                 batteryUnrestricted = state.ignoringBatteryOptimizations,
                 notificationsGranted = state.notificationsGranted,
                 onOpenAccessibility = onOpenAccessibilitySettings,
+                onOpenOverlay = onOpenOverlaySettings,
                 onOpenExactAlarm = onOpenExactAlarmSettings,
                 onOpenBattery = onOpenBatterySettings,
                 onRequestNotifications = onRequestNotifications,
@@ -444,10 +448,12 @@ private fun CycleActionsCard(
 @Composable
 private fun SystemPermissionsCard(
     accessibilityEnabled: Boolean,
+    overlayGranted: Boolean,
     exactAlarmGranted: Boolean,
     batteryUnrestricted: Boolean,
     notificationsGranted: Boolean,
     onOpenAccessibility: () -> Unit,
+    onOpenOverlay: () -> Unit,
     onOpenExactAlarm: () -> Unit,
     onOpenBattery: () -> Unit,
     onRequestNotifications: () -> Unit,
@@ -477,6 +483,19 @@ private fun SystemPermissionsCard(
                 isGranted = accessibilityEnabled,
                 onClick = onOpenAccessibility,
                 testTag = "accessibility_shortcut_button",
+            )
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+            PermissionRow(
+                icon = Icons.Outlined.Layers,
+                title = stringResource(R.string.overlay_title),
+                statusText = stringResource(
+                    if (overlayGranted) R.string.overlay_granted else R.string.overlay_pending
+                ),
+                isGranted = overlayGranted,
+                onClick = onOpenOverlay,
+                testTag = "overlay_shortcut_button",
             )
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)

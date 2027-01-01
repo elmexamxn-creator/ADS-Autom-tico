@@ -56,18 +56,42 @@ class AdAgentAccessibilityService : AccessibilityService() {
     private val overlayScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var testRouteJob: Job? = null
 
+    @Volatile
+    private var emergencyStopRequested = false
+
+    @Volatile
+    private var activePackageName: String = ""
+
+    @Volatile
+    private var activeInShopContext: Boolean = false
+
+    @Volatile
+    private var activeDuringAd: Boolean = false
+
+    @Volatile
+    private var lastHardBlockMessage: String? = null
+
+    private val liveAuditOverlay by lazy {
+        LiveAuditOverlay(
+            context = this,
+            onEmergencyStop = {
+                triggerEmergencyStop()
+            },
+        )
+    }
+
     private val recordOverlay by lazy {
         RecordRouteOverlay(
             context = this,
             onForwardTap = { x, y, onDone ->
                 overlayScope.launch {
-                    runCatching { performNormalizedTap(x, y) }
+                    runCatching { performNormalizedTap(x, y, showIndicator = false, enforceHardBlock = false) }
                     onDone()
                 }
             },
             onForwardSwipe = { x1, y1, x2, y2, onDone ->
                 overlayScope.launch {
-                    runCatching { performNormalizedSwipe(x1, y1, x2, y2, SWIPE_DURATION_MS) }
+                    runCatching { performNormalizedSwipe(x1, y1, x2, y2, SWIPE_DURATION_MS, showIndicator = false) }
                     onDone()
                 }
             },
@@ -110,6 +134,7 @@ class AdAgentAccessibilityService : AccessibilityService() {
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
+        liveAuditOverlay.dismiss()
         recordOverlay.dismiss()
         if (instance === this) {
             instance = null
@@ -121,6 +146,7 @@ class AdAgentAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         testRouteJob?.cancel()
+        liveAuditOverlay.dismiss()
         recordOverlay.dismiss()
         overlayScope.cancel()
         if (instance === this) {
@@ -130,8 +156,21 @@ class AdAgentAccessibilityService : AccessibilityService() {
         super.onDestroy()
     }
 
+    fun triggerEmergencyStop() {
+        emergencyStopRequested = true
+        testRouteJob?.cancel()
+        testRouteJob = null
+        liveAuditOverlay.dismiss()
+        CycleStateHolder.appendLog("DETENER: Freno de emergencia activado desde la barra flotante.")
+        val stopIntent = Intent(this, CycleForegroundService::class.java).apply {
+            action = CycleForegroundService.ACTION_STOP_CYCLE
+        }
+        runCatching { startService(stopIntent) }
+    }
+
     fun startRecordingRoute(packageName: String, gameName: String): Boolean {
         testRouteJob?.cancel()
+        liveAuditOverlay.dismiss()
         val launchIntent = packageManager.getLaunchIntentForPackage(packageName) ?: return false
         launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         startActivity(launchIntent)
@@ -148,9 +187,16 @@ class AdAgentAccessibilityService : AccessibilityService() {
         if (steps.isEmpty()) return false
         if (packageManager.getLaunchIntentForPackage(packageName) == null) return false
 
+        emergencyStopRequested = false
+        lastHardBlockMessage = null
         testRouteJob?.cancel()
         testRouteJob = overlayScope.launch {
             val label = gameName.ifBlank { packageName.substringAfterLast('.') }
+            activePackageName = packageName
+            activeInShopContext = false
+            activeDuringAd = false
+            CycleStateHolder.startAuditSession(clearPrevious = true)
+            liveAuditOverlay.showOrUpdateBar("Modo: Ruta Fija • $label")
             CycleStateHolder.appendLog(
                 "[$label] Prueba local de ruta fija iniciada (${steps.size} pasos, 0 llamadas a Gemini, sin tocar Ver anuncio)."
             )
@@ -160,24 +206,42 @@ class AdAgentAccessibilityService : AccessibilityService() {
                 gameIndex = 1,
                 step = 0,
             )
-            launchGame(packageName)
-            val initialDelay = if (steps.firstOrNull()?.action == "wait") 600L else 2_000L
-            delay(initialDelay)
-            replayLocalSteps(steps, label)
-            CycleStateHolder.appendLog(
-                "[$label] Prueba de ruta fija finalizada. Revisa que el juego quedó en la tienda sin abrir Inventario ni popups."
-            )
-            CycleStateHolder.updateProgress(
-                status = "Prueba de ruta fija de $label finalizada (0 tokens).",
-                gameLabel = label,
-                gameIndex = 1,
-                step = steps.size,
-            )
+            try {
+                launchGame(packageName)
+                val initialDelay = if (steps.firstOrNull()?.action == "wait") 600L else 2_000L
+                delay(initialDelay)
+                val completed = replayLocalSteps(
+                    steps = steps,
+                    gameLabel = label,
+                    origin = "Ruta Fija",
+                    captureAudit = true,
+                )
+                val blockMsg = lastHardBlockMessage
+                if (blockMsg != null) {
+                    closeCurrentGameViaRecents(label, 1)
+                    CycleStateHolder.finishCycle(blockMsg)
+                } else if (emergencyStopRequested) {
+                    CycleStateHolder.appendLog("[$label] Prueba de ruta fija detenida por el usuario.")
+                } else if (completed) {
+                    CycleStateHolder.appendLog(
+                        "[$label] Prueba de ruta fija finalizada. Revisa la pestaña Auditoría para ver capturas y toques."
+                    )
+                    CycleStateHolder.updateProgress(
+                        status = "Prueba de ruta fija de $label finalizada (0 tokens).",
+                        gameLabel = label,
+                        gameIndex = 1,
+                        step = steps.size,
+                    )
+                }
+            } finally {
+                liveAuditOverlay.dismiss()
+            }
         }
         return true
     }
 
     fun returnHome() {
+        liveAuditOverlay.dismiss()
         performGlobalAction(GLOBAL_ACTION_HOME)
     }
 
@@ -197,93 +261,107 @@ class AdAgentAccessibilityService : AccessibilityService() {
         modelName: String,
         onStatusUpdate: (notificationText: String) -> Unit,
     ): CycleOutcome {
+        emergencyStopRequested = false
+        lastHardBlockMessage = null
         var processedGames = 0
         var minCooldownDelaySeconds: Long? = null
+        liveAuditOverlay.showOrUpdateBar("Iniciando ciclo autónomo (${games.size} juegos)…")
 
-        for ((index, game) in games.withIndex()) {
-            if (!currentCoroutineContext().isActive) break
+        try {
+            for ((index, game) in games.withIndex()) {
+                if (!currentCoroutineContext().isActive || emergencyStopRequested) break
 
-            val gamePosition = index + 1
-            val label = game.displayName.ifBlank { game.packageName.substringAfterLast('.') }
-            val launchIntent = packageManager.getLaunchIntentForPackage(game.packageName)
+                val gamePosition = index + 1
+                val label = game.displayName.ifBlank { game.packageName.substringAfterLast('.') }
+                val launchIntent = packageManager.getLaunchIntentForPackage(game.packageName)
 
-            if (launchIntent == null) {
-                CycleStateHolder.updateProgress(
-                    status = "No se encontró intent lanzable para $label (${game.packageName}). Saltando…",
-                    gameLabel = label,
-                    gameIndex = gamePosition,
-                    step = 0,
-                )
-                onStatusUpdate("Saltando $label (no instalado)")
-                continue
-            }
-
-            processedGames++
-            val fixedRoute = memoryManager.getFixedUserRoute(game.packageName)
-
-            val runResult = if (fixedRoute.isNotEmpty()) {
-                CycleStateHolder.updateProgress(
-                    status = "Modo ruta fija estricta para $label (${fixedRoute.size} pasos)…",
-                    gameLabel = label,
-                    gameIndex = gamePosition,
-                    step = 0,
-                )
-                onStatusUpdate("Juego $gamePosition/${games.size}: ruta fija en $label…")
-                runStrictFixedRouteGameLoop(
-                    game = game,
-                    gameLabel = label,
-                    gameIndex = gamePosition,
-                    totalGames = games.size,
-                    fixedRoute = fixedRoute,
-                    apiKey = apiKey,
-                    modelName = modelName,
-                    onStatusUpdate = onStatusUpdate,
-                )
-            } else {
-                CycleStateHolder.updateProgress(
-                    status = "Abriendo $label ($gamePosition/${games.size})…",
-                    gameLabel = label,
-                    gameIndex = gamePosition,
-                    step = 0,
-                )
-                onStatusUpdate("Juego $gamePosition/${games.size}: abriendo $label…")
-
-                launchGame(game.packageName)
-                delay(INITIAL_LAUNCH_WAIT_MS)
-
-                runSingleGameLoop(
-                    game = game,
-                    gameLabel = label,
-                    gameIndex = gamePosition,
-                    totalGames = games.size,
-                    apiKey = apiKey,
-                    modelName = modelName,
-                    onStatusUpdate = onStatusUpdate,
-                )
-            }
-
-            if (runResult.safetyShutdown) {
-                return CycleOutcome(
-                    processedGames = processedGames,
-                    nextAlarmDelaySeconds = null,
-                    safetyShutdown = true,
-                    safetyMessage = runResult.safetyMessage,
-                )
-            }
-
-            val gameCooldownDelay = runResult.cooldownDelaySeconds
-            if (gameCooldownDelay != null && gameCooldownDelay > 0L) {
-                minCooldownDelaySeconds = if (minCooldownDelaySeconds == null) {
-                    gameCooldownDelay
-                } else {
-                    minOf(minCooldownDelaySeconds, gameCooldownDelay)
+                if (launchIntent == null) {
+                    CycleStateHolder.updateProgress(
+                        status = "No se encontró intent lanzable para $label (${game.packageName}). Saltando…",
+                        gameLabel = label,
+                        gameIndex = gamePosition,
+                        step = 0,
+                    )
+                    onStatusUpdate("Saltando $label (no instalado)")
+                    continue
                 }
-            }
 
-            if (!runResult.alreadyClosedViaRecents && currentCoroutineContext().isActive) {
-                closeCurrentGameViaRecents(label, gamePosition)
+                activePackageName = game.packageName
+                activeInShopContext = false
+                activeDuringAd = false
+                processedGames++
+                val fixedRoute = memoryManager.getFixedUserRoute(game.packageName)
+
+                val runResult = if (fixedRoute.isNotEmpty()) {
+                    liveAuditOverlay.showOrUpdateBar("Modo: Ruta Fija • $label")
+                    CycleStateHolder.updateProgress(
+                        status = "Modo ruta fija estricta para $label (${fixedRoute.size} pasos)…",
+                        gameLabel = label,
+                        gameIndex = gamePosition,
+                        step = 0,
+                    )
+                    onStatusUpdate("Juego $gamePosition/${games.size}: ruta fija en $label…")
+                    runStrictFixedRouteGameLoop(
+                        game = game,
+                        gameLabel = label,
+                        gameIndex = gamePosition,
+                        totalGames = games.size,
+                        fixedRoute = fixedRoute,
+                        apiKey = apiKey,
+                        modelName = modelName,
+                        onStatusUpdate = onStatusUpdate,
+                    )
+                } else {
+                    liveAuditOverlay.showOrUpdateBar("Modo: Gemini • $label")
+                    CycleStateHolder.updateProgress(
+                        status = "Abriendo $label ($gamePosition/${games.size})…",
+                        gameLabel = label,
+                        gameIndex = gamePosition,
+                        step = 0,
+                    )
+                    onStatusUpdate("Juego $gamePosition/${games.size}: abriendo $label…")
+
+                    launchGame(game.packageName)
+                    delay(INITIAL_LAUNCH_WAIT_MS)
+
+                    runSingleGameLoop(
+                        game = game,
+                        gameLabel = label,
+                        gameIndex = gamePosition,
+                        totalGames = games.size,
+                        apiKey = apiKey,
+                        modelName = modelName,
+                        onStatusUpdate = onStatusUpdate,
+                    )
+                }
+
+                if (runResult.safetyShutdown) {
+                    return CycleOutcome(
+                        processedGames = processedGames,
+                        nextAlarmDelaySeconds = null,
+                        safetyShutdown = true,
+                        safetyMessage = runResult.safetyMessage,
+                    )
+                }
+
+                if (emergencyStopRequested) break
+
+                val gameCooldownDelay = runResult.cooldownDelaySeconds
+                if (gameCooldownDelay != null && gameCooldownDelay > 0L) {
+                    minCooldownDelaySeconds = if (minCooldownDelaySeconds == null) {
+                        gameCooldownDelay
+                    } else {
+                        minOf(minCooldownDelaySeconds, gameCooldownDelay)
+                    }
+                }
+
+                if (!runResult.alreadyClosedViaRecents && currentCoroutineContext().isActive) {
+                    closeCurrentGameViaRecents(label, gamePosition)
+                }
+                delay(BETWEEN_GAMES_WAIT_MS)
             }
-            delay(BETWEEN_GAMES_WAIT_MS)
+        } finally {
+            liveAuditOverlay.dismiss()
         }
 
         return CycleOutcome(
@@ -322,7 +400,24 @@ class AdAgentAccessibilityService : AccessibilityService() {
             val initialDelay = if (fixedRoute.firstOrNull()?.action == "wait") 600L else 2_000L
             delay(initialDelay)
 
-            replayLocalSteps(fixedRoute, gameLabel)
+            activePackageName = game.packageName
+            activeInShopContext = false
+            activeDuringAd = false
+            replayLocalSteps(
+                steps = fixedRoute,
+                gameLabel = gameLabel,
+                origin = "Ruta Fija",
+                captureAudit = true,
+            )
+            lastHardBlockMessage?.let { blockMsg ->
+                closeCurrentGameViaRecents(gameLabel, gameIndex)
+                return GameRunOutcome(
+                    safetyShutdown = true,
+                    safetyMessage = blockMsg,
+                    alreadyClosedViaRecents = true,
+                )
+            }
+            if (emergencyStopRequested) return GameRunOutcome()
 
             // Verificación estricta de llegada a la tienda frente a "Ver anuncio"
             var verifyDecision: VisionDecision? = null
@@ -456,13 +551,40 @@ class AdAgentAccessibilityService : AccessibilityService() {
             }
 
             // Tocar ÚNICAMENTE las coordenadas fijas del botón "Ver anuncio"
+            activeInShopContext = true
+            activeDuringAd = false
+            liveAuditOverlay.showOrUpdateBar("Ejecutando: TAP(${fixedAdCoords.first}, ${fixedAdCoords.second}) • Ver anuncio")
             CycleStateHolder.appendLog(
                 "[$gameLabel] Tienda verificada (initialBalance=$initialBalance). Tocando botón fijo \"Ver anuncio\" en (${fixedAdCoords.first},${fixedAdCoords.second})."
             )
+            val preAdThumb = takeLiveScreenshot()?.let { snap ->
+                createPreviewCopy(snap).also { snap.recycle() }
+            }
+            CycleStateHolder.recordAuditEntry(
+                gameLabel = gameLabel,
+                screenState = "lobby",
+                actionText = "TAP(${fixedAdCoords.first},${fixedAdCoords.second})",
+                actionType = "tap",
+                x = fixedAdCoords.first,
+                y = fixedAdCoords.second,
+                origin = "Ruta Fija",
+                reason = "Botón fijo \"Ver anuncio\" (saldo inicial=$initialBalance)",
+                screenshot = preAdThumb,
+            )
             performNormalizedTap(fixedAdCoords.first, fixedAdCoords.second)
+            lastHardBlockMessage?.let { blockMsg ->
+                closeCurrentGameViaRecents(gameLabel, gameIndex)
+                return GameRunOutcome(
+                    safetyShutdown = true,
+                    safetyMessage = blockMsg,
+                    alreadyClosedViaRecents = true,
+                )
+            }
+            if (emergencyStopRequested) return GameRunOutcome()
             delay(AFTER_AD_TRIGGER_WAIT_MS)
 
             // Intentar resolver el anuncio 100% local con el mejor patrón guardado
+            activeDuringAd = true
             val bestPattern = memoryManager.getBestAdPattern()
             var usedLocalPatternSig: String? = null
             if (bestPattern != null) {
@@ -470,7 +592,12 @@ class AdAgentAccessibilityService : AccessibilityService() {
                 CycleStateHolder.appendLog(
                     "[$gameLabel] Resolviendo anuncio 100% local con patrón [${bestPattern.adSignature}] (ok=${bestPattern.successCount})."
                 )
-                replayLocalSteps(bestPattern.localCloseSteps, gameLabel)
+                replayLocalSteps(
+                    steps = bestPattern.localCloseSteps,
+                    gameLabel = gameLabel,
+                    origin = "Ruta Fija",
+                    captureAudit = true,
+                )
                 delay(REWARD_MODAL_WAIT_MS)
             }
 
@@ -623,7 +750,20 @@ class AdAgentAccessibilityService : AccessibilityService() {
 
                     // Si es modal oscuro de premio ("10 zafiros"): único toque permitido en centro (500,500) + esperar 3s
                     if (decision.screenState == "reward_confirmed") {
+                        activeDuringAd = true
+                        liveAuditOverlay.showOrUpdateBar("Ejecutando: TAP(500, 500) • Cerrar modal")
                         CycleStateHolder.appendLog("[$gameLabel] Cerrando modal de recompensa en (500,500) y esperando 3s…")
+                        CycleStateHolder.recordAuditEntry(
+                            gameLabel = gameLabel,
+                            screenState = decision.screenState,
+                            actionText = "TAP(500,500)",
+                            actionType = "tap",
+                            x = 500,
+                            y = 500,
+                            origin = "Gemini",
+                            reason = "Cerrar modal oscuro de recompensa",
+                            screenshot = preview,
+                        )
                         performNormalizedTap(500, 500)
                         if (adCloseSteps.size < MAX_LOCAL_STEPS) {
                             adCloseSteps.add(LocalRouteStep(action = "tap", x = 500, y = 500, delayMs = REWARD_MODAL_WAIT_MS))
@@ -637,6 +777,16 @@ class AdAgentAccessibilityService : AccessibilityService() {
 
                     // Si está en app externa (Play Store): volver atrás
                     if (decision.screenState == "external_app") {
+                        liveAuditOverlay.showOrUpdateBar("Ejecutando: BACK • Salir app externa")
+                        CycleStateHolder.recordAuditEntry(
+                            gameLabel = gameLabel,
+                            screenState = decision.screenState,
+                            actionText = "BACK",
+                            actionType = "back",
+                            origin = "Gemini",
+                            reason = decision.reason.ifBlank { "Regresar desde app externa" },
+                            screenshot = preview,
+                        )
                         performGlobalAction(GLOBAL_ACTION_BACK)
                         if (adCloseSteps.size < MAX_LOCAL_STEPS) {
                             adCloseSteps.add(LocalRouteStep(action = "back", delayMs = 2_000L))
@@ -648,6 +798,7 @@ class AdAgentAccessibilityService : AccessibilityService() {
 
                     // SOLO dentro de un anuncio (ad_playing / ad_action_ready) se permiten acciones para cerrarlo
                     if (decision.screenState == "ad_playing" || decision.screenState == "ad_action_ready") {
+                        activeDuringAd = true
                         when (decision.action) {
                             "tap" -> {
                                 val lowerReason = decision.reason.lowercase()
@@ -661,6 +812,18 @@ class AdAgentAccessibilityService : AccessibilityService() {
                                     decision.screenState == "ad_action_ready" -> AD_STAGE_WAIT_MS
                                     else -> AFTER_TAP_WAIT_MS
                                 }
+                                liveAuditOverlay.showOrUpdateBar("Ejecutando: TAP(${decision.x}, ${decision.y}) • ${decision.reason.take(28)}")
+                                CycleStateHolder.recordAuditEntry(
+                                    gameLabel = gameLabel,
+                                    screenState = decision.screenState,
+                                    actionText = "TAP(${decision.x},${decision.y})",
+                                    actionType = "tap",
+                                    x = decision.x,
+                                    y = decision.y,
+                                    origin = "Gemini",
+                                    reason = decision.reason,
+                                    screenshot = preview,
+                                )
                                 performNormalizedTap(decision.x, decision.y)
                                 if (adCloseSteps.size < MAX_LOCAL_STEPS) {
                                     adCloseSteps.add(LocalRouteStep(action = "tap", x = decision.x, y = decision.y, delayMs = waitMs))
@@ -672,6 +835,16 @@ class AdAgentAccessibilityService : AccessibilityService() {
                                 }
                             }
                             "back" -> {
+                                liveAuditOverlay.showOrUpdateBar("Ejecutando: BACK • Cerrar anuncio")
+                                CycleStateHolder.recordAuditEntry(
+                                    gameLabel = gameLabel,
+                                    screenState = decision.screenState,
+                                    actionText = "BACK",
+                                    actionType = "back",
+                                    origin = "Gemini",
+                                    reason = decision.reason,
+                                    screenshot = preview,
+                                )
                                 performGlobalAction(GLOBAL_ACTION_BACK)
                                 if (adCloseSteps.size < MAX_LOCAL_STEPS) {
                                     adCloseSteps.add(LocalRouteStep(action = "back", delayMs = 2_000L))
@@ -681,6 +854,7 @@ class AdAgentAccessibilityService : AccessibilityService() {
                             }
                             else -> {
                                 val waitMs = if (decision.screenState == "ad_playing") 4_000L else AD_STAGE_WAIT_MS
+                                liveAuditOverlay.showOrUpdateBar("Esperando ${waitMs / 1000}s • ${decision.screenState}")
                                 if (adCloseSteps.size < MAX_LOCAL_STEPS) {
                                     adCloseSteps.add(LocalRouteStep(action = "wait", delayMs = waitMs))
                                 }
@@ -715,6 +889,7 @@ class AdAgentAccessibilityService : AccessibilityService() {
             x2 = 500,
             y2 = 100,
             durationMs = RECENTS_SWIPE_DURATION_MS,
+            showIndicator = false,
         )
         if (!swiped) {
             CycleStateHolder.appendLog("[$gameLabel] No se pudo deslizar para cerrar en Recientes; volviendo a Inicio.")
@@ -1355,6 +1530,36 @@ class AdAgentAccessibilityService : AccessibilityService() {
                     }
 
                     // --- EJECUCIÓN DE ACCIÓN (Nunca salir ni presionar Recientes durante un anuncio) ---
+                    activePackageName = game.packageName
+                    activeDuringAd = inAdNow
+                    activeInShopContext = decision.isInShopWithAdButton ||
+                        decision.adSignature.contains("tienda", ignoreCase = true) ||
+                        decision.reason.contains("tienda", ignoreCase = true) ||
+                        decision.reason.contains("anuncio", ignoreCase = true)
+
+                    val actionLabelForOverlay = when (decision.action) {
+                        "tap" -> "TAP(${decision.x}, ${decision.y})"
+                        "swipe" -> "SWIPE(${decision.x},${decision.y}->${decision.x2},${decision.y2})"
+                        "back" -> "BACK"
+                        else -> "WAIT"
+                    }
+                    liveAuditOverlay.showOrUpdateBar(
+                        "Ejecutando: $actionLabelForOverlay • ${decision.reason.take(28)}"
+                    )
+                    CycleStateHolder.recordAuditEntry(
+                        gameLabel = gameLabel,
+                        screenState = decision.screenState,
+                        actionText = actionLabelForOverlay,
+                        actionType = decision.action,
+                        x = decision.x,
+                        y = decision.y,
+                        x2 = decision.x2,
+                        y2 = decision.y2,
+                        origin = "Gemini",
+                        reason = decision.reason,
+                        screenshot = previewBitmap,
+                    )
+
                     executeDecisionAction(
                         decision = decision,
                         gameLabel = gameLabel,
@@ -1366,6 +1571,20 @@ class AdAgentAccessibilityService : AccessibilityService() {
                     ) { gesture ->
                         pendingAction = gesture
                     }
+
+                    lastHardBlockMessage?.let { blockMsg ->
+                        bitmap.recycle()
+                        closeCurrentGameViaRecents(gameLabel, gameIndex)
+                        return GameRunOutcome(
+                            safetyShutdown = true,
+                            safetyMessage = blockMsg,
+                            alreadyClosedViaRecents = true,
+                        )
+                    }
+                    if (emergencyStopRequested) {
+                        bitmap.recycle()
+                        return GameRunOutcome()
+                    }
                 }
             }
 
@@ -1376,29 +1595,138 @@ class AdAgentAccessibilityService : AccessibilityService() {
         return GameRunOutcome()
     }
 
-    private suspend fun replayLocalSteps(steps: List<LocalRouteStep>, gameLabel: String) {
-        for (step in steps) {
-            if (!currentCoroutineContext().isActive) return
+    private suspend fun replayLocalSteps(
+        steps: List<LocalRouteStep>,
+        gameLabel: String,
+        origin: String = "Ruta Fija",
+        captureAudit: Boolean = false,
+    ): Boolean {
+        for ((idx, step) in steps.withIndex()) {
+            if (!currentCoroutineContext().isActive || emergencyStopRequested) return false
+            val stepNum = idx + 1
+            val actionText = when (step.action) {
+                "tap" -> "TAP(${step.x},${step.y})"
+                "swipe" -> "SWIPE(${step.x},${step.y}->${step.x2},${step.y2})"
+                "back" -> "BACK"
+                "wait" -> {
+                    val secs = step.delayMs / 1_000L
+                    if (step.delayMs % 1_000L == 0L) "WAIT ${secs}s" else "WAIT ${step.delayMs}ms"
+                }
+                else -> step.action.uppercase()
+            }
+            liveAuditOverlay.showOrUpdateBar("Modo: $origin • $actionText ($stepNum/${steps.size})")
+
+            val thumb = if (captureAudit) {
+                takeLiveScreenshot()?.let { raw ->
+                    createPreviewCopy(raw).also { raw.recycle() }
+                }
+            } else {
+                null
+            }
+
             when (step.action) {
                 "tap" -> {
+                    val blockMsg = evaluateMillionLordsHardBlock(step.x, step.y)
+                    if (blockMsg != null) {
+                        lastHardBlockMessage = blockMsg
+                        CycleStateHolder.appendLog(blockMsg)
+                        CycleStateHolder.recordAuditEntry(
+                            gameLabel = gameLabel,
+                            screenState = "bloqueo_fisico",
+                            actionText = actionText,
+                            actionType = "blocked",
+                            x = step.x,
+                            y = step.y,
+                            origin = "Bloqueo Físico",
+                            reason = blockMsg,
+                            screenshot = thumb,
+                        )
+                        return false
+                    }
+                    if (captureAudit) {
+                        CycleStateHolder.recordAuditEntry(
+                            gameLabel = gameLabel,
+                            screenState = "ruta_fija",
+                            actionText = actionText,
+                            actionType = "tap",
+                            x = step.x,
+                            y = step.y,
+                            origin = origin,
+                            reason = "Paso $stepNum/${steps.size} ejecutado localmente",
+                            screenshot = thumb,
+                        )
+                    }
                     performNormalizedTap(step.x, step.y)
+                    if (emergencyStopRequested || lastHardBlockMessage != null) return false
                     delay(step.delayMs.coerceIn(600L, AdMemoryManager.MAX_STEP_DELAY_MS))
                 }
                 "swipe" -> {
+                    if (captureAudit) {
+                        CycleStateHolder.recordAuditEntry(
+                            gameLabel = gameLabel,
+                            screenState = "ruta_fija",
+                            actionText = actionText,
+                            actionType = "swipe",
+                            x = step.x,
+                            y = step.y,
+                            x2 = step.x2,
+                            y2 = step.y2,
+                            origin = origin,
+                            reason = "Deslizamiento $stepNum/${steps.size} ejecutado localmente",
+                            screenshot = thumb,
+                        )
+                    }
                     performNormalizedSwipe(step.x, step.y, step.x2, step.y2, SWIPE_DURATION_MS)
+                    if (emergencyStopRequested) return false
                     delay(step.delayMs.coerceIn(600L, AdMemoryManager.MAX_STEP_DELAY_MS))
                 }
                 "back" -> {
+                    if (captureAudit) {
+                        CycleStateHolder.recordAuditEntry(
+                            gameLabel = gameLabel,
+                            screenState = "ruta_fija",
+                            actionText = "BACK",
+                            actionType = "back",
+                            origin = origin,
+                            reason = "Retroceso $stepNum/${steps.size} ejecutado localmente",
+                            screenshot = thumb,
+                        )
+                    }
                     performGlobalAction(GLOBAL_ACTION_BACK)
+                    if (emergencyStopRequested) return false
                     delay(step.delayMs.coerceIn(600L, AdMemoryManager.MAX_STEP_DELAY_MS))
                 }
                 "wait" -> {
+                    if (captureAudit) {
+                        CycleStateHolder.recordAuditEntry(
+                            gameLabel = gameLabel,
+                            screenState = "ruta_fija",
+                            actionText = actionText,
+                            actionType = "wait",
+                            origin = origin,
+                            reason = "Espera $stepNum/${steps.size}",
+                            screenshot = thumb,
+                        )
+                    }
                     delay(step.delayMs.coerceIn(500L, AdMemoryManager.MAX_STEP_DELAY_MS))
                 }
                 else -> {
                     CycleStateHolder.appendLog("[$gameLabel] Paso local desconocido: ${step.action}")
                 }
             }
+        }
+        return !emergencyStopRequested && lastHardBlockMessage == null
+    }
+
+    private fun evaluateMillionLordsHardBlock(normX: Int, normY: Int): String? {
+        if (!activePackageName.equals(MILLION_LORDS_PACKAGE, ignoreCase = true)) return null
+        val isAvatarInventoryZone = normX < 130 && normY < 235
+        val isRecruiterClaimZone = !(activeInShopContext || activeDuringAd) &&
+            normX in 380..620 && normY in 730..860
+        return if (isAvatarInventoryZone || isRecruiterClaimZone) {
+            "BLOQUEO FÍSICO: Intento de toque en zona prohibida ($normX, $normY) cancelado"
+        } else {
+            null
         }
     }
 
@@ -1627,7 +1955,25 @@ class AdAgentAccessibilityService : AccessibilityService() {
         }
     }
 
-    private suspend fun performNormalizedTap(normX: Int, normY: Int): Boolean {
+    private suspend fun performNormalizedTap(
+        normX: Int,
+        normY: Int,
+        showIndicator: Boolean = true,
+        enforceHardBlock: Boolean = true,
+    ): Boolean {
+        if (emergencyStopRequested) return false
+        if (enforceHardBlock) {
+            val blockMsg = evaluateMillionLordsHardBlock(normX, normY)
+            if (blockMsg != null) {
+                lastHardBlockMessage = blockMsg
+                CycleStateHolder.appendLog(blockMsg)
+                return false
+            }
+        }
+        if (showIndicator) {
+            liveAuditOverlay.showGestureIndicatorAndWait(normX = normX, normY = normY, isSwipe = false)
+            if (emergencyStopRequested) return false
+        }
         val (screenW, screenH) = getDisplayDimensions()
         val px = (normX.coerceIn(0, 1000) / 1000f * screenW).coerceIn(1f, (screenW - 1).toFloat())
         val py = (normY.coerceIn(0, 1000) / 1000f * screenH).coerceIn(1f, (screenH - 1).toFloat())
@@ -1644,7 +1990,19 @@ class AdAgentAccessibilityService : AccessibilityService() {
         x2: Int,
         y2: Int,
         durationMs: Long = SWIPE_DURATION_MS,
+        showIndicator: Boolean = true,
     ): Boolean {
+        if (emergencyStopRequested) return false
+        if (showIndicator) {
+            liveAuditOverlay.showGestureIndicatorAndWait(
+                normX = x,
+                normY = y,
+                normX2 = x2,
+                normY2 = y2,
+                isSwipe = true,
+            )
+            if (emergencyStopRequested) return false
+        }
         val (screenW, screenH) = getDisplayDimensions()
         val startX = (x.coerceIn(0, 1000) / 1000f * screenW).coerceIn(1f, (screenW - 1).toFloat())
         val startY = (y.coerceIn(0, 1000) / 1000f * screenH).coerceIn(1f, (screenH - 1).toFloat())
@@ -1744,6 +2102,7 @@ class AdAgentAccessibilityService : AccessibilityService() {
     )
 
     companion object {
+        private const val MILLION_LORDS_PACKAGE = "com.millionvictories.games.millionlords"
         private const val SAFETY_SHUTDOWN_MESSAGE =
             "SEGURIDAD: Ruta fija desfasada o pantalla prohibida detectada 2 veces. Agente apagado para proteger la cuenta."
         private const val GAME_SAFETY_TIMEOUT_MS = 5 * 60_000L

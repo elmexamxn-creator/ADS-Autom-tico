@@ -175,6 +175,18 @@ class PreferencesManager(context: Context) {
         return updatedCount
     }
 
+    /**
+     * Limpia reglas antiguas y claves legadas en SharedPreferences conservando API Key, modelo y lista de juegos.
+     */
+    fun clearAllSavedInstructionsAndLegacyKeys() {
+        val cleanedGames = loadGames().map { it.copy(instructions = "") }
+        saveGames(cleanedGames)
+        prefs.edit()
+            .remove(LEGACY_KEY_GAME_1)
+            .remove(LEGACY_KEY_GAME_2)
+            .apply()
+    }
+
     companion object {
         const val DEFAULT_MODEL_NAME = "gemini-3.5-flash-lite"
         val MILLION_LORDS_PRESET_RULES = """

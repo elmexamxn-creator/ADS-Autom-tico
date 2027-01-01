@@ -15,6 +15,22 @@ data class CycleLogEntry(
     val message: String,
 )
 
+data class AuditActionEntry(
+    val id: Long,
+    val timestamp: String,
+    val gameLabel: String,
+    val screenState: String,
+    val actionText: String,
+    val actionType: String,
+    val x: Int = 0,
+    val y: Int = 0,
+    val x2: Int = 0,
+    val y2: Int = 0,
+    val origin: String,
+    val reason: String,
+    val screenshot: Bitmap? = null,
+)
+
 data class CycleSnapshot(
     val isRunning: Boolean = false,
     val isAccessibilityConnected: Boolean = false,
@@ -34,6 +50,7 @@ data class CycleSnapshot(
     val latestScreenshot: Bitmap? = null,
     val recentAttempts: List<String> = emptyList(),
     val logs: List<CycleLogEntry> = emptyList(),
+    val auditEntries: List<AuditActionEntry> = emptyList(),
 )
 
 object CycleStateHolder {
@@ -42,6 +59,7 @@ object CycleStateHolder {
     val state: StateFlow<CycleSnapshot> = _state.asStateFlow()
 
     private val timeFormat = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
+    private var nextAuditId = 1L
 
     fun setAccessibilityConnected(connected: Boolean) {
         _state.update { it.copy(isAccessibilityConnected = connected) }
@@ -74,6 +92,62 @@ object CycleStateHolder {
                 latestScreenshot = current.latestScreenshot,
                 recentAttempts = emptyList(),
                 logs = listOf(CycleLogEntry(timeFormat.format(Date()), status)),
+                auditEntries = emptyList(),
+            )
+        }
+    }
+
+    fun startAuditSession(clearPrevious: Boolean = true) {
+        if (!clearPrevious) return
+        _state.update { it.copy(auditEntries = emptyList()) }
+    }
+
+    fun recordAuditEntry(
+        gameLabel: String,
+        screenState: String,
+        actionText: String,
+        actionType: String,
+        x: Int = 0,
+        y: Int = 0,
+        x2: Int = 0,
+        y2: Int = 0,
+        origin: String,
+        reason: String,
+        screenshot: Bitmap? = null,
+    ) {
+        val entry = AuditActionEntry(
+            id = nextAuditId++,
+            timestamp = timeFormat.format(Date()),
+            gameLabel = gameLabel,
+            screenState = screenState,
+            actionText = actionText,
+            actionType = actionType,
+            x = x,
+            y = y,
+            x2 = x2,
+            y2 = y2,
+            origin = origin,
+            reason = reason,
+            screenshot = screenshot,
+        )
+        _state.update { current ->
+            val updated = (current.auditEntries + entry).takeLast(MAX_AUDIT_ENTRIES)
+            current.copy(auditEntries = updated)
+        }
+    }
+
+    fun clearAuditHistory() {
+        _state.update { current ->
+            current.copy(
+                auditEntries = emptyList(),
+                recentAttempts = emptyList(),
+                logs = emptyList(),
+                latestDecision = null,
+                latestScreenshot = null,
+                currentBalance = -1,
+                initialBalance = -1,
+                stepIndex = 0,
+                currentStatus = "Historial y rutas limpiados",
             )
         }
     }
@@ -154,4 +228,5 @@ object CycleStateHolder {
     }
 
     private const val MAX_LOG_ENTRIES = 50
+    private const val MAX_AUDIT_ENTRIES = 15
 }

@@ -34,7 +34,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-enum class AdAgentTab { CONTROL, VISION, MEMORY }
+enum class AdAgentTab { CONTROL, VISION, AUDIT, MEMORY }
 
 data class LaunchableApp(
     val label: String,
@@ -51,6 +51,7 @@ data class AdAgentUiState(
     val gameRoutes: List<GameRouteMemory> = emptyList(),
     val rawMemoryJson: String = "{}",
     val accessibilityEnabled: Boolean = false,
+    val canDrawOverlays: Boolean = false,
     val canScheduleExactAlarm: Boolean = true,
     val ignoringBatteryOptimizations: Boolean = false,
     val notificationsGranted: Boolean = true,
@@ -125,6 +126,7 @@ class AdAgentViewModel(application: Application) : AndroidViewModel(application)
             it.copy(
                 config = cfg,
                 accessibilityEnabled = accEnabled,
+                canDrawOverlays = Settings.canDrawOverlays(app),
                 canScheduleExactAlarm = HourlyAlarmReceiver.canScheduleExact(app),
                 ignoringBatteryOptimizations = isIgnoringBatteryOptimizations(app),
                 notificationsGranted = hasNotificationPermission(app),
@@ -373,6 +375,32 @@ class AdAgentViewModel(application: Application) : AndroidViewModel(application)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         runCatching { app.startActivity(intent) }
+    }
+
+    fun openOverlaySettings() {
+        val app = getApplication<Application>()
+        val intent = Intent(
+            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+            Uri.parse("package:${app.packageName}"),
+        ).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { app.startActivity(intent) }.onFailure {
+            val fallback = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            runCatching { app.startActivity(fallback) }
+        }
+    }
+
+    fun clearAllHistoryAndOldRoutes() {
+        CycleStateHolder.clearAuditHistory()
+        memoryManager.clearMemory()
+        prefsManager.clearAllSavedInstructionsAndLegacyKeys()
+        refreshAll()
+        _uiState.update {
+            it.copy(snackbarMessage = "Historial de auditoría, rutas viejas y memoria borrados.")
+        }
     }
 
     fun openExactAlarmSettings() {
