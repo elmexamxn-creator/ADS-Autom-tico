@@ -136,12 +136,9 @@ class AdAgentAccessibilityService : AccessibilityService() {
                 }
             }
 
-            CycleStateHolder.updateProgress(
-                status = "Cerrando $label y volviendo a Inicio…",
-                gameLabel = label,
-                gameIndex = gamePosition,
-            )
-            performGlobalAction(GLOBAL_ACTION_HOME)
+            if (currentCoroutineContext().isActive) {
+                closeCurrentGameViaRecents(label, gamePosition)
+            }
             delay(BETWEEN_GAMES_WAIT_MS)
         }
 
@@ -149,6 +146,31 @@ class AdAgentAccessibilityService : AccessibilityService() {
             processedGames = processedGames,
             nextAlarmDelaySeconds = minCooldownDelaySeconds,
         )
+    }
+
+    /**
+     * Cierra por completo el juego actual usando Recientes y deslizando hacia arriba (0 tokens de Gemini).
+     */
+    private suspend fun closeCurrentGameViaRecents(gameLabel: String, gameIndex: Int) {
+        CycleStateHolder.updateProgress(
+            status = "Cerrando $gameLabel desde Recientes…",
+            gameLabel = gameLabel,
+            gameIndex = gameIndex,
+        )
+        performGlobalAction(GLOBAL_ACTION_RECENTS)
+        delay(RECENTS_OPEN_WAIT_MS)
+        val swiped = performNormalizedSwipe(
+            x = 500,
+            y = 650,
+            x2 = 500,
+            y2 = 100,
+            durationMs = RECENTS_SWIPE_DURATION_MS,
+        )
+        if (!swiped) {
+            CycleStateHolder.appendLog("[$gameLabel] No se pudo deslizar para cerrar en Recientes; volviendo a Inicio.")
+        }
+        delay(AFTER_RECENTS_CLOSE_WAIT_MS)
+        performGlobalAction(GLOBAL_ACTION_HOME)
     }
 
     private fun launchGame(packageName: String) {
@@ -196,6 +218,7 @@ class AdAgentAccessibilityService : AccessibilityService() {
         var activeLocalAdPatternSig: String? = null
         var awaitingPreAdCheck = false
         var awaitingPostAdVerify = false
+        var localRouteRecordingStopped = false
         var preAdLoadingChecks = 0
         var preAdBalanceRetries = 0
         var nextPhase = GeminiVisionClient.PHASE_EXPLORE
@@ -214,6 +237,7 @@ class AdAgentAccessibilityService : AccessibilityService() {
             capturedAdButtonTap = navPlan.adButtonTap
             if (capturedAdButtonTap != null) {
                 adButtonCoords = "(${capturedAdButtonTap.x},${capturedAdButtonTap.y})"
+                localRouteRecordingStopped = true
             }
             awaitingPreAdCheck = true
             nextPhase = GeminiVisionClient.PHASE_PRE_AD_CHECK
@@ -254,7 +278,9 @@ class AdAgentAccessibilityService : AccessibilityService() {
                     sameActionNoChangeCount = 0
                     val stepDesc = formatGestureStep(gesture)
                     successfulSteps.add(stepDesc)
-                    navigationSteps.add(stepDesc)
+                    if (!localRouteRecordingStopped && !gesture.duringAd && gesture.state != "reward_confirmed") {
+                        navigationSteps.add(stepDesc)
+                    }
 
                     val localStep = LocalRouteStep(
                         action = if (gesture.isSwipe) "swipe" else "tap",
@@ -264,11 +290,11 @@ class AdAgentAccessibilityService : AccessibilityService() {
                         y2 = gesture.y2,
                         delayMs = gesture.delayMs,
                     )
-                    if (gesture.duringAd) {
+                    if (gesture.duringAd || gesture.state == "reward_confirmed") {
                         if (localAdCloseSteps.size < MAX_LOCAL_STEPS) {
                             localAdCloseSteps.add(localStep)
                         }
-                    } else if (!awaitingPreAdCheck && !awaitingPostAdVerify) {
+                    } else if (!localRouteRecordingStopped && !awaitingPreAdCheck && !awaitingPostAdVerify) {
                         if (localNavSteps.size < MAX_LOCAL_STEPS) {
                             localNavSteps.add(localStep)
                         }
@@ -416,6 +442,7 @@ class AdAgentAccessibilityService : AccessibilityService() {
                                     performNormalizedTap(adTap.x, adTap.y)
                                     delay(AFTER_AD_TRIGGER_WAIT_MS)
                                     sawAd = true
+                                    localRouteRecordingStopped = true
 
                                     // --- FASE 3: EJECUCIÓN 100% LOCAL DEL ANUNCIO CON EL MEJOR PATRÓN ---
                                     val bestPattern = memoryManager.getBestAdPattern()
@@ -453,6 +480,7 @@ class AdAgentAccessibilityService : AccessibilityService() {
                                 awaitingPreAdCheck = false
                                 nextPhase = GeminiVisionClient.PHASE_EXPLORE
                                 sawAd = true
+                                localRouteRecordingStopped = true
                                 CycleStateHolder.appendLog(
                                     "[$gameLabel] Ruta previa entró directamente al anuncio (saldo inicial=$initialBalance). Continuando…"
                                 )
@@ -460,6 +488,7 @@ class AdAgentAccessibilityService : AccessibilityService() {
 
                             else -> {
                                 awaitingPreAdCheck = false
+                                localRouteRecordingStopped = false
                                 nextPhase = GeminiVisionClient.PHASE_EXPLORE
                                 memoryManager.clearLocalRoute(game.packageName)
                                 localNavSteps.clear()
@@ -535,8 +564,8 @@ class AdAgentAccessibilityService : AccessibilityService() {
                         }
                     }
 
-                    // Al entrar por primera vez a un anuncio en modo exploración, separar el toque "Ver anuncio"
-                    // de los pasos previos para que el próximo ciclo lea initialBalance justo antes de tocarlo.
+                    // Al entrar por primera vez a un anuncio en modo exploración, detener grabación de
+                    // local_route_steps exactamente en el toque que abre el anuncio ("Ver anuncio").
                     if (inAdNow && !sawAd) {
                         sawAd = true
                         if (capturedAdButtonTap == null && localNavSteps.isNotEmpty() && localNavSteps.last().action == "tap") {
@@ -544,8 +573,10 @@ class AdAgentAccessibilityService : AccessibilityService() {
                             capturedAdButtonTap = popped
                             adButtonCoords = "(${popped.x},${popped.y})"
                         }
+                        localRouteRecordingStopped = true
                     } else if (inAdNow) {
                         sawAd = true
+                        localRouteRecordingStopped = true
                     }
 
                     // Si en modo exploración entramos a un anuncio y aún no intentamos resolución local, probar el mejor patrón
@@ -728,6 +759,7 @@ class AdAgentAccessibilityService : AccessibilityService() {
                         decision = decision,
                         gameLabel = gameLabel,
                         duringAd = inAdNow,
+                        allowLocalNavRecording = !localRouteRecordingStopped && !sawAd && !inAdNow,
                         successfulSteps = successfulSteps,
                         localNavSteps = localNavSteps,
                         localAdCloseSteps = localAdCloseSteps,
@@ -816,6 +848,7 @@ class AdAgentAccessibilityService : AccessibilityService() {
         decision: VisionDecision,
         gameLabel: String,
         duringAd: Boolean,
+        allowLocalNavRecording: Boolean,
         successfulSteps: MutableList<String>,
         localNavSteps: MutableList<LocalRouteStep>,
         localAdCloseSteps: MutableList<LocalRouteStep>,
@@ -906,7 +939,7 @@ class AdAgentAccessibilityService : AccessibilityService() {
                 val backStep = LocalRouteStep(action = "back", delayMs = 2_000L)
                 if (duringAd) {
                     if (localAdCloseSteps.size < MAX_LOCAL_STEPS) localAdCloseSteps.add(backStep)
-                } else {
+                } else if (allowLocalNavRecording) {
                     if (localNavSteps.size < MAX_LOCAL_STEPS) localNavSteps.add(backStep)
                 }
                 delay(2_000L)
@@ -1126,6 +1159,9 @@ class AdAgentAccessibilityService : AccessibilityService() {
         private const val REWARD_MODAL_WAIT_MS = 3_000L
         private const val AD_STAGE_WAIT_MS = 5_000L
         private const val BETWEEN_GAMES_WAIT_MS = 1_500L
+        private const val RECENTS_OPEN_WAIT_MS = 1_200L
+        private const val RECENTS_SWIPE_DURATION_MS = 250L
+        private const val AFTER_RECENTS_CLOSE_WAIT_MS = 800L
         private const val FRAME_CHANGE_THRESHOLD = 4.5f
 
         @Volatile

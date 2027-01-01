@@ -226,13 +226,19 @@ class AdMemoryManager(context: Context) {
         val routes = getAllGameRoutes().toMutableList()
         val now = dateFormatter.format(Date())
 
+        val cleanLocalSteps = stripTrailingAdButtonTap(
+            steps = localRouteSteps,
+            adButtonTap = adButtonTap,
+            adButtonCoords = adButtonCoords,
+        )
+
         val idx = routes.indexOfFirst { it.packageName.equals(cleanPkg, ignoreCase = true) }
         if (idx >= 0) {
             val existing = routes[idx]
             routes[idx] = existing.copy(
                 gameName = cleanName,
                 navigationSteps = cleanSteps.ifBlank { existing.navigationSteps },
-                localRouteSteps = if (localRouteSteps.isNotEmpty()) localRouteSteps else existing.localRouteSteps,
+                localRouteSteps = if (cleanLocalSteps.isNotEmpty()) cleanLocalSteps else existing.localRouteSteps,
                 adButtonTap = adButtonTap ?: existing.adButtonTap,
                 shopEntryCoords = shopEntryCoords.ifBlank { existing.shopEntryCoords },
                 adButtonCoords = adButtonCoords.ifBlank {
@@ -247,7 +253,7 @@ class AdMemoryManager(context: Context) {
                     packageName = cleanPkg,
                     gameName = cleanName,
                     navigationSteps = cleanSteps,
-                    localRouteSteps = localRouteSteps,
+                    localRouteSteps = cleanLocalSteps,
                     adButtonTap = adButtonTap,
                     shopEntryCoords = shopEntryCoords,
                     adButtonCoords = adButtonCoords.ifBlank {
@@ -264,6 +270,26 @@ class AdMemoryManager(context: Context) {
         )
         root.put(KEY_GAME_ROUTES, encodeGameRoutes(sortedRoutes))
         writeRootObject(root)
+    }
+
+    private fun stripTrailingAdButtonTap(
+        steps: List<LocalRouteStep>,
+        adButtonTap: LocalRouteStep?,
+        adButtonCoords: String,
+    ): List<LocalRouteStep> {
+        if (steps.isEmpty()) return emptyList()
+        val target = adButtonTap?.let { it.x to it.y } ?: parseCoords(adButtonCoords) ?: return steps
+        val mutable = steps.toMutableList()
+        // Elimina únicamente si el último paso coincide con el toque que abre el anuncio ("Ver anuncio")
+        while (mutable.isNotEmpty()) {
+            val last = mutable.last()
+            if (last.action == "tap" && last.x == target.first && last.y == target.second) {
+                mutable.removeAt(mutable.lastIndex)
+            } else {
+                break
+            }
+        }
+        return mutable
     }
 
     @Synchronized

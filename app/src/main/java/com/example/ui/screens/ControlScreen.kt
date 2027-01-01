@@ -304,7 +304,7 @@ private fun HeroStatusBanner(
                 )
                 StatChip(
                     label = stringResource(R.string.patterns_label),
-                    value = "${state.patterns.size}/25",
+                    value = state.patterns.size.toString(),
                     modifier = Modifier.weight(0.9f),
                 )
             }
