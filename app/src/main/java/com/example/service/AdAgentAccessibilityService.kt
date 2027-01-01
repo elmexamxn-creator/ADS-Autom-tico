@@ -291,18 +291,17 @@ class AdAgentAccessibilityService : AccessibilityService() {
                     val balanceSuffix = if (latestBalance >= 0) " • Saldo: $latestBalance" else ""
                     onStatusUpdate("$gameLabel · Paso $step$balanceSuffix → ${decision.action}")
 
-                    // --- VERIFICACIÓN MATEMÁTICA DE RECOMPENSA (ANTES vs. DESPUÉS) ---
+                    // --- VERIFICACIÓN SOBRE LA TIENDA LIMPIA (No salir sobre modal oscuro de "10 zafiros") ---
                     val balanceIncreased = initialBalance >= 0 && decision.currencyBalance > initialBalance
-                    val returnedToShop = sawAd && !inAdNow &&
-                        (decision.screenState == "lobby" || decision.screenState == "reward_confirmed")
+                    val isCleanShop = sawAd && decision.screenState == "lobby"
 
-                    if (returnedToShop && (balanceIncreased || decision.cooldownActive)) {
+                    if (isCleanShop && (balanceIncreased || decision.cooldownActive)) {
                         val reasonTag = if (balanceIncreased) {
                             "Saldo aumentó: $initialBalance → ${decision.currencyBalance}"
                         } else {
                             "Enfriamiento activo detectado"
                         }
-                        CycleStateHolder.appendLog("[$gameLabel] Recompensa verificada ($reasonTag). Guardando éxito…")
+                        CycleStateHolder.appendLog("[$gameLabel] Tienda limpia verificada ($reasonTag). Guardando éxito…")
                         saveConfirmedSuccess(
                             game = game,
                             gameLabel = gameLabel,
@@ -317,40 +316,53 @@ class AdAgentAccessibilityService : AccessibilityService() {
                         break
                     }
 
-                    if (returnedToShop &&
+                    // Si el modelo dijo reward_confirmed pero aún vemos un saldo igual o sin cooldown,
+                    // NO salir todavía: verificar primero una captura limpia de la tienda.
+                    if (decision.screenState == "reward_confirmed" && sawAd) {
+                        if (balanceIncreased || decision.cooldownActive) {
+                            val reasonTag = if (balanceIncreased) {
+                                "Saldo aumentó: $initialBalance → ${decision.currencyBalance}"
+                            } else {
+                                "Enfriamiento activo confirmado"
+                            }
+                            CycleStateHolder.appendLog("[$gameLabel] Recompensa verificada ($reasonTag). Guardando éxito…")
+                            saveConfirmedSuccess(
+                                game = game,
+                                gameLabel = gameLabel,
+                                signature = lastSignature,
+                                successfulSteps = successfulSteps,
+                                navigationSteps = navigationSteps,
+                                shopEntryCoords = shopEntryCoords,
+                                adButtonCoords = adButtonCoords,
+                            )
+                            rewardClaimed = true
+                            bitmap.recycle()
+                            break
+                        } else {
+                            CycleStateHolder.appendLog(
+                                "[$gameLabel] Modal o confirmación sin tienda limpia verificada. Tocando (500,500) y esperando 3s…"
+                            )
+                            performNormalizedTap(500, 500)
+                            delay(REWARD_MODAL_WAIT_MS)
+                            bitmap.recycle()
+                            continue
+                        }
+                    }
+
+                    if (isCleanShop &&
                         !decision.cooldownActive &&
                         initialBalance >= 0 &&
                         decision.currencyBalance == initialBalance
                     ) {
                         CycleStateHolder.appendLog(
-                            "[$gameLabel] Anuncio no acreditó (saldo sigue en $initialBalance y sin cooldown). Reintentando…"
+                            "[$gameLabel] Tienda limpia: el anuncio no acreditó (saldo sigue en $initialBalance y sin cooldown). Reintentando…"
                         )
                         sawAd = false
-                        // Permitimos que el bucle siga tocando "Ver anuncio" automáticamente
                     }
 
                     // Si el juego ya estaba en enfriamiento antes de abrir anuncio en la tienda
                     if (!sawAd && decision.cooldownActive && decision.screenState == "lobby") {
                         CycleStateHolder.appendLog("[$gameLabel] Botón de anuncio ya en enfriamiento. Pasando al siguiente juego.")
-                        bitmap.recycle()
-                        break
-                    }
-
-                    // Si Gemini devuelve reward_confirmed pero no pudimos leer saldo previo ni cooldown (y ya no hay anuncio)
-                    if (decision.screenState == "reward_confirmed" && !inAdNow && sawAd &&
-                        (initialBalance < 0 || decision.currencyBalance != initialBalance)
-                    ) {
-                        CycleStateHolder.appendLog("[$gameLabel] Recompensa confirmada visualmente ($lastSignature). Guardando éxito…")
-                        saveConfirmedSuccess(
-                            game = game,
-                            gameLabel = gameLabel,
-                            signature = lastSignature,
-                            successfulSteps = successfulSteps,
-                            navigationSteps = navigationSteps,
-                            shopEntryCoords = shopEntryCoords,
-                            adButtonCoords = adButtonCoords,
-                        )
-                        rewardClaimed = true
                         bitmap.recycle()
                         break
                     }
@@ -458,11 +470,20 @@ class AdAgentAccessibilityService : AccessibilityService() {
                 } else {
                     CycleStateHolder.appendLog("[$gameLabel] Falló tap en (${decision.x},${decision.y}).")
                 }
-                // Cierre de anuncios en 2 etapas: tras tocar flecha/X en ad_action_ready esperar 5s
-                val waitAfterTap = if (decision.screenState == "ad_action_ready") {
-                    AD_STAGE_WAIT_MS
-                } else {
-                    AFTER_TAP_WAIT_MS
+                // Modal oscuro de premio (centro ~500,500) -> esperar 3s para capturar tienda limpia;
+                // flecha/X en esquinas -> esperar 5s para verificar segunda etapa del anuncio.
+                val lowerReason = decision.reason.lowercase()
+                val looksLikeRewardModal = (decision.x in 300..700 && decision.y in 300..700) ||
+                    lowerReason.contains("zafiro") ||
+                    lowerReason.contains("bolsa") ||
+                    lowerReason.contains("premio") ||
+                    lowerReason.contains("modal") ||
+                    lowerReason.contains("emergente") ||
+                    lowerReason.contains("recompensa obtenida")
+                val waitAfterTap = when {
+                    decision.screenState == "ad_action_ready" && looksLikeRewardModal -> REWARD_MODAL_WAIT_MS
+                    decision.screenState == "ad_action_ready" -> AD_STAGE_WAIT_MS
+                    else -> AFTER_TAP_WAIT_MS
                 }
                 delay(waitAfterTap)
             }
@@ -704,6 +725,7 @@ class AdAgentAccessibilityService : AccessibilityService() {
         private const val INITIAL_LAUNCH_WAIT_MS = 4_500L
         private const val AFTER_TAP_WAIT_MS = 3_200L
         private const val AFTER_SWIPE_WAIT_MS = 2_000L
+        private const val REWARD_MODAL_WAIT_MS = 3_000L
         private const val AD_STAGE_WAIT_MS = 5_000L
         private const val BETWEEN_GAMES_WAIT_MS = 1_500L
         private const val FRAME_CHANGE_THRESHOLD = 4.5f

@@ -6,10 +6,12 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.os.PowerManager
 import androidx.core.content.ContextCompat
 import com.example.data.PreferencesManager
 import com.example.service.CycleForegroundService
 import com.example.service.CycleStateHolder
+import com.example.service.WakeScreenActivity
 
 class HourlyAlarmReceiver : BroadcastReceiver() {
 
@@ -21,7 +23,10 @@ class HourlyAlarmReceiver : BroadcastReceiver() {
             return
         }
 
-        // Reprogramar inmediatamente el siguiente ciclo en 60 minutos
+        // Encender brevemente la pantalla desde reposo antes de lanzar el ciclo
+        wakeUpScreenBriefly(context)
+
+        // Reprogramar la siguiente alarma exacta de 60 minutos
         scheduleNextCycle(context, INTERVAL_MINUTES)
 
         val serviceIntent = Intent(context, CycleForegroundService::class.java).apply {
@@ -35,9 +40,35 @@ class HourlyAlarmReceiver : BroadcastReceiver() {
         }
     }
 
+    private fun wakeUpScreenBriefly(context: Context) {
+        val appContext = context.applicationContext
+        runCatching {
+            val pm = appContext.getSystemService(PowerManager::class.java)
+            @Suppress("DEPRECATION")
+            val wakeLock = pm?.newWakeLock(
+                PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP,
+                "AdAgent::AlarmWakeUpLock",
+            )
+            wakeLock?.setReferenceCounted(false)
+            wakeLock?.acquire(ALARM_WAKE_TIMEOUT_MS)
+        }
+
+        runCatching {
+            val wakeIntent = Intent(appContext, WakeScreenActivity::class.java).apply {
+                addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                        Intent.FLAG_ACTIVITY_NO_ANIMATION
+                )
+            }
+            appContext.startActivity(wakeIntent)
+        }
+    }
+
     companion object {
         const val INTERVAL_MINUTES = 60L
         private const val REQUEST_CODE = 1060
+        private const val ALARM_WAKE_TIMEOUT_MS = 15_000L
 
         fun canScheduleExact(context: Context): Boolean {
             return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {

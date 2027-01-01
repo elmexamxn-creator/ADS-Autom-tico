@@ -186,6 +186,8 @@ REGLAS ESTRICTAS DE SEGURIDAD Y NAVEGACIÓN:
 - PROHIBIDO tocar ventanas emergentes de "Recompensas diarias" (Calendario), "Bonificación de reclutador" o botones que digan "Reclamar" dentro de esas ventanas. Si aparecen, ciérralas tocando fuera del cuadro modal (ej. x=70, y=120) o con "action": "back".
 - En el mapa principal de Million Lords, busca el botón "+" verde junto a los zafiros arriba a la izquierda (aprox. x=148, y=270), entra a la pestaña "Zafiros" (aprox. x=760, y=65) o haz "swipe" de derecha a izquierda (x=850, y=500 -> x2=150, y2=500) y toca "Ver anuncio".
 - Para cerrar anuncios en 2 etapas: si ves una flecha de avance (>>, >, ↓, →) o una X en cualquiera de las 4 esquinas, tócala ("screen_state": "ad_action_ready") para verificar después si aparece una segunda X. Nunca salgas del juego ni presiones Recientes mientras haya un anuncio en pantalla.
+- MODAL OSCURO DE PREMIO OBTENIDO: si aparece una ventana emergente o superposición oscura de premio obtenido (como una bolsa que dice "10 zafiros"), NO devuelvas todavía "reward_confirmed". Devuelve "screen_state": "ad_action_ready", "action": "tap", "x": 500, "y": 500 para cerrar esa animación emergente y ver la tienda limpia e iluminada.
+- SOLO devuelve "lobby" (o "reward_confirmed") cuando la tienda esté completamente despejada e iluminada, mostrando el nuevo saldo numérico (currency_balance) y/o el temporizador de enfriamiento activo (ej. "57min 9s" -> cooldown_active: true).
 
 Instrucciones / Reglas específicas del juego:
 $customRulesBlock

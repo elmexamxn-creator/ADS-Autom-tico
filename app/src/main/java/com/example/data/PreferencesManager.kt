@@ -181,6 +181,7 @@ class PreferencesManager(context: Context) {
             - PROHIBIDO tocar ventanas emergentes de "Recompensas diarias" (Calendario), "Bonificación de reclutador" o botones que digan "Reclamar" dentro de esas ventanas. Si aparecen, ciérralas tocando fuera del cuadro modal (ej. x=70, y=120) o con "action": "back".
             - En el mapa principal de Million Lords, busca el botón "+" verde junto a los zafiros arriba a la izquierda (aprox. x=148, y=270), entra a la pestaña "Zafiros" (aprox. x=760, y=65) o haz "swipe" de derecha a izquierda (x=850, y=500 -> x2=150, y2=500) y toca "Ver anuncio".
             - Para cerrar anuncios en 2 etapas: si ves una flecha de avance (>>, >, ↓, →) o una X en cualquiera de las 4 esquinas, tócala ("screen_state": "ad_action_ready") y espera 5s para verificar si aparece una segunda X.
+            - Si aparece el modal oscuro de premio obtenido (bolsa "10 zafiros"), NO devuelvas "reward_confirmed": devuelve "ad_action_ready", "action": "tap" en (500, 500) y espera 3s para verificar la tienda limpia con nuevo saldo o cooldown.
         """.trimIndent()
 
         private const val PREFS_NAME = "ad_agent_prefs"

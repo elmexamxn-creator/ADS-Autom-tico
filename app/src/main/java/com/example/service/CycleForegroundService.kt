@@ -28,7 +28,8 @@ class CycleForegroundService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var activeJob: Job? = null
-    private var wakeLock: PowerManager.WakeLock? = null
+    private var partialWakeLock: PowerManager.WakeLock? = null
+    private var screenWakeLock: PowerManager.WakeLock? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -41,15 +42,15 @@ class CycleForegroundService : Service() {
         when (intent?.action) {
             ACTION_STOP_CYCLE -> {
                 activeJob?.cancel()
-                CycleStateHolder.finishCycle("Ciclo autónomo detenido por el usuario.")
-                releaseWakeLock()
+                releaseAllWakeLocks()
+                CycleStateHolder.finishCycle("Ciclo autónomo detenido. WakeLocks liberados.")
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
                 return START_NOT_STICKY
             }
             ACTION_RUN_CYCLE, null -> {
                 val source = intent?.getStringExtra(EXTRA_SOURCE) ?: "manual"
-                promoteToForeground("Iniciando ciclo ($source)…")
+                promoteToForeground("Despertando pantalla e iniciando ciclo ($source)…")
                 startAutonomousCycleJob(source)
             }
         }
@@ -58,7 +59,7 @@ class CycleForegroundService : Service() {
 
     override fun onDestroy() {
         activeJob?.cancel()
-        releaseWakeLock()
+        releaseAllWakeLocks()
         serviceScope.cancel()
         super.onDestroy()
     }
@@ -70,7 +71,7 @@ class CycleForegroundService : Service() {
         }
 
         activeJob = serviceScope.launch {
-            acquireWakeLock()
+            acquireCycleWakeLocks(launchBridge = source == "alarm")
             try {
                 val prefs = PreferencesManager(this@CycleForegroundService)
                 val config = prefs.loadConfig()
@@ -116,23 +117,26 @@ class CycleForegroundService : Service() {
                     onStatusUpdate = { status -> updateNotification(status) },
                 )
 
+                // Salida limpia al escritorio + reprogramación exacta + liberación inmediata de WakeLocks
                 accessibilityService.returnHome()
                 val totalCycles = prefs.recordCycleCompleted()
                 HourlyAlarmReceiver.scheduleNextCycle(
                     this@CycleForegroundService,
                     HourlyAlarmReceiver.INTERVAL_MINUTES,
                 )
-                val summary = "Ciclo #$totalCycles completado ($processed/${enabledGames.size} juegos). Próxima alarma en 60 min."
+                releaseAllWakeLocks()
+
+                val summary = "Ciclo #$totalCycles completado ($processed/${enabledGames.size} juegos). Pantalla liberada · próxima alarma en 60 min."
                 CycleStateHolder.finishCycle(summary)
                 postCompletionNotification(summary)
             } catch (_: CancellationException) {
-                CycleStateHolder.finishCycle("Ciclo autónomo cancelado.")
+                CycleStateHolder.finishCycle("Ciclo autónomo cancelado. Pantalla liberada.")
             } catch (e: Exception) {
                 val errMsg = "Error en ciclo autónomo: ${e.localizedMessage ?: "desconocido"}"
                 CycleStateHolder.finishCycle(errMsg)
                 postCompletionNotification(errMsg)
             } finally {
-                releaseWakeLock()
+                releaseAllWakeLocks()
                 stopForeground(STOP_FOREGROUND_DETACH)
                 stopSelf()
             }
@@ -222,20 +226,54 @@ class CycleForegroundService : Service() {
         }
     }
 
-    private fun acquireWakeLock() {
-        if (wakeLock?.isHeld == true) return
+    private fun acquireCycleWakeLocks(launchBridge: Boolean) {
         val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
-        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "AdAgent::AutonomousWakeLock").apply {
-            setReferenceCounted(false)
-            acquire(WAKELOCK_TIMEOUT_MS)
+
+        if (partialWakeLock?.isHeld != true) {
+            partialWakeLock = pm.newWakeLock(
+                PowerManager.PARTIAL_WAKE_LOCK,
+                "AdAgent::AutonomousPartialWakeLock",
+            ).apply {
+                setReferenceCounted(false)
+                acquire(WAKELOCK_TIMEOUT_MS)
+            }
+        }
+
+        if (screenWakeLock?.isHeld != true) {
+            @Suppress("DEPRECATION")
+            screenWakeLock = pm.newWakeLock(
+                PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP,
+                "AdAgent::AutonomousScreenWakeLock",
+            ).apply {
+                setReferenceCounted(false)
+                acquire(WAKELOCK_TIMEOUT_MS)
+            }
+        }
+
+        if (launchBridge) {
+            runCatching {
+                val wakeIntent = Intent(this, WakeScreenActivity::class.java).apply {
+                    addFlags(
+                        Intent.FLAG_ACTIVITY_NEW_TASK or
+                            Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                            Intent.FLAG_ACTIVITY_NO_ANIMATION
+                    )
+                }
+                startActivity(wakeIntent)
+            }
         }
     }
 
-    private fun releaseWakeLock() {
+    private fun releaseAllWakeLocks() {
         runCatching {
-            if (wakeLock?.isHeld == true) wakeLock?.release()
+            if (screenWakeLock?.isHeld == true) screenWakeLock?.release()
         }
-        wakeLock = null
+        screenWakeLock = null
+
+        runCatching {
+            if (partialWakeLock?.isHeld == true) partialWakeLock?.release()
+        }
+        partialWakeLock = null
     }
 
     companion object {
@@ -247,6 +285,6 @@ class CycleForegroundService : Service() {
         private const val NOTIFICATION_DONE_ID = 4102
         private const val OPEN_APP_REQUEST_CODE = 4201
         private const val STOP_REQUEST_CODE = 4202
-        private const val WAKELOCK_TIMEOUT_MS = 10 * 60_000L
+        private const val WAKELOCK_TIMEOUT_MS = 15 * 60_000L
     }
 }
