@@ -1,0 +1,14 @@
+name: Generar Firma Fija
+on: workflow_dispatch
+jobs:
+  crear-llave:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Generar y guardar como Artifact
+        run: |
+          keytool -genkey -v -keystore debug.keystore -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -storepass android -keypass android -dname "CN=Android Debug,O=Android,C=US"
+          base64 -w 0 debug.keystore > firma_base64.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firma-fija
+          path: firma_base64.txt
