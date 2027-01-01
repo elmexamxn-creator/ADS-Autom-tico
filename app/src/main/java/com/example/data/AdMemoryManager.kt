@@ -8,9 +8,19 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+data class LocalRouteStep(
+    val action: String,
+    val x: Int = 0,
+    val y: Int = 0,
+    val x2: Int = 0,
+    val y2: Int = 0,
+    val delayMs: Long = 2_000L,
+)
+
 data class AdPattern(
     val adSignature: String,
     val successfulSteps: String,
+    val localCloseSteps: List<LocalRouteStep> = emptyList(),
     val trapsToAvoid: List<String>,
     val successCount: Int,
     val failCount: Int,
@@ -21,6 +31,7 @@ data class GameRouteMemory(
     val packageName: String,
     val gameName: String,
     val navigationSteps: String,
+    val localRouteSteps: List<LocalRouteStep> = emptyList(),
     val shopEntryCoords: String,
     val adButtonCoords: String,
     val successCount: Int,
@@ -47,10 +58,12 @@ class AdMemoryManager(context: Context) {
                 val trap = trapsArray.optString(t).trim()
                 if (trap.isNotEmpty()) traps.add(trap)
             }
+            val closeSteps = decodeRouteSteps(obj.optJSONArray(KEY_LOCAL_CLOSE_STEPS))
             result.add(
                 AdPattern(
                     adSignature = signature,
                     successfulSteps = obj.optString(KEY_SUCCESSFUL_STEPS),
+                    localCloseSteps = closeSteps,
                     trapsToAvoid = traps,
                     successCount = obj.optInt(KEY_SUCCESS_COUNT, 0),
                     failCount = obj.optInt(KEY_FAIL_COUNT, 0),
@@ -59,6 +72,17 @@ class AdMemoryManager(context: Context) {
             )
         }
         return result.sortedByDescending { it.successCount * 2 - it.failCount }
+    }
+
+    @Synchronized
+    fun getTrustedAdPattern(adSignature: String): AdPattern? {
+        val cleanSig = normalizeSignature(adSignature)
+        return getAllPatterns().firstOrNull { pattern ->
+            (pattern.adSignature.equals(cleanSig, ignoreCase = true) ||
+                pattern.adSignature.equals(adSignature.trim(), ignoreCase = true)) &&
+                pattern.successCount >= TRUSTED_SUCCESS_THRESHOLD &&
+                pattern.localCloseSteps.isNotEmpty()
+        }
     }
 
     @Synchronized
@@ -75,6 +99,7 @@ class AdMemoryManager(context: Context) {
                     packageName = pkg,
                     gameName = obj.optString(KEY_GAME_NAME).ifBlank { pkg.substringAfterLast('.') },
                     navigationSteps = obj.optString(KEY_NAVIGATION_STEPS),
+                    localRouteSteps = decodeRouteSteps(obj.optJSONArray(KEY_LOCAL_ROUTE_STEPS)),
                     shopEntryCoords = obj.optString(KEY_SHOP_ENTRY_COORDS),
                     adButtonCoords = obj.optString(KEY_AD_BUTTON_COORDS),
                     successCount = obj.optInt(KEY_SUCCESS_COUNT, 0),
@@ -86,6 +111,30 @@ class AdMemoryManager(context: Context) {
     }
 
     @Synchronized
+    fun getLocalRouteSteps(packageName: String): List<LocalRouteStep> {
+        val cleanPkg = packageName.trim()
+        return getAllGameRoutes()
+            .firstOrNull { it.packageName.equals(cleanPkg, ignoreCase = true) }
+            ?.localRouteSteps
+            .orEmpty()
+    }
+
+    @Synchronized
+    fun clearLocalRoute(packageName: String) {
+        val cleanPkg = packageName.trim()
+        val root = readRootObject()
+        val routes = getAllGameRoutes().map { route ->
+            if (route.packageName.equals(cleanPkg, ignoreCase = true)) {
+                route.copy(localRouteSteps = emptyList())
+            } else {
+                route
+            }
+        }
+        root.put(KEY_GAME_ROUTES, encodeGameRoutes(routes))
+        writeRootObject(root)
+    }
+
+    @Synchronized
     fun getGameRouteSummary(packageName: String): String {
         val cleanPkg = packageName.trim()
         val route = getAllGameRoutes().firstOrNull { it.packageName.equals(cleanPkg, ignoreCase = true) }
@@ -93,7 +142,7 @@ class AdMemoryManager(context: Context) {
         val shopPart = route.shopEntryCoords.ifBlank { "no registrado" }
         val adPart = route.adButtonCoords.ifBlank { "no registrado" }
         val stepsPart = route.navigationSteps.ifBlank { "sin pasos" }
-        return "Ruta aprendida (${route.gameName}, ok=${route.successCount}): abrir_tienda=$shopPart | boton_anuncio=$adPart | secuencia=$stepsPart"
+        return "Ruta aprendida (${route.gameName}, ok=${route.successCount}): abrir_tienda=$shopPart | boton_anuncio=$adPart | pasos_locales=${route.localRouteSteps.size} | secuencia=$stepsPart"
     }
 
     @Synchronized
@@ -101,6 +150,7 @@ class AdMemoryManager(context: Context) {
         packageName: String,
         gameName: String,
         navigationSteps: String,
+        localRouteSteps: List<LocalRouteStep> = emptyList(),
         shopEntryCoords: String = "",
         adButtonCoords: String = "",
     ) {
@@ -118,6 +168,7 @@ class AdMemoryManager(context: Context) {
             routes[idx] = existing.copy(
                 gameName = cleanName,
                 navigationSteps = cleanSteps.ifBlank { existing.navigationSteps },
+                localRouteSteps = if (localRouteSteps.isNotEmpty()) localRouteSteps else existing.localRouteSteps,
                 shopEntryCoords = shopEntryCoords.ifBlank { existing.shopEntryCoords },
                 adButtonCoords = adButtonCoords.ifBlank { existing.adButtonCoords },
                 successCount = existing.successCount + 1,
@@ -129,6 +180,7 @@ class AdMemoryManager(context: Context) {
                     packageName = cleanPkg,
                     gameName = cleanName,
                     navigationSteps = cleanSteps,
+                    localRouteSteps = localRouteSteps,
                     shopEntryCoords = shopEntryCoords,
                     adButtonCoords = adButtonCoords,
                     successCount = 1,
@@ -170,7 +222,11 @@ class AdMemoryManager(context: Context) {
     }
 
     @Synchronized
-    fun recordSuccess(adSignature: String, stepDescription: String) {
+    fun recordSuccess(
+        adSignature: String,
+        stepDescription: String,
+        localCloseSteps: List<LocalRouteStep> = emptyList(),
+    ) {
         val cleanSig = normalizeSignature(adSignature)
         val cleanStep = stepDescription.trim()
         val patterns = getAllPatterns().toMutableList()
@@ -187,6 +243,7 @@ class AdMemoryManager(context: Context) {
             }
             patterns[idx] = existing.copy(
                 successfulSteps = mergedSteps,
+                localCloseSteps = if (localCloseSteps.isNotEmpty()) localCloseSteps else existing.localCloseSteps,
                 successCount = existing.successCount + 1,
                 lastUpdated = now,
             )
@@ -195,6 +252,7 @@ class AdMemoryManager(context: Context) {
                 AdPattern(
                     adSignature = cleanSig,
                     successfulSteps = cleanStep,
+                    localCloseSteps = localCloseSteps,
                     trapsToAvoid = emptyList(),
                     successCount = 1,
                     failCount = 0,
@@ -230,6 +288,7 @@ class AdMemoryManager(context: Context) {
                 AdPattern(
                     adSignature = cleanSig,
                     successfulSteps = "",
+                    localCloseSteps = emptyList(),
                     trapsToAvoid = if (cleanTrap.isNotEmpty()) listOf(cleanTrap) else emptyList(),
                     successCount = 0,
                     failCount = 1,
@@ -305,6 +364,7 @@ class AdMemoryManager(context: Context) {
             val obj = JSONObject().apply {
                 put(KEY_AD_SIGNATURE, pattern.adSignature)
                 put(KEY_SUCCESSFUL_STEPS, pattern.successfulSteps)
+                put(KEY_LOCAL_CLOSE_STEPS, encodeRouteSteps(pattern.localCloseSteps))
                 put(KEY_TRAPS_TO_AVOID, JSONArray(pattern.trapsToAvoid))
                 put(KEY_SUCCESS_COUNT, pattern.successCount)
                 put(KEY_FAIL_COUNT, pattern.failCount)
@@ -324,6 +384,7 @@ class AdMemoryManager(context: Context) {
                 put(KEY_PACKAGE_NAME, route.packageName)
                 put(KEY_GAME_NAME, route.gameName)
                 put(KEY_NAVIGATION_STEPS, route.navigationSteps)
+                put(KEY_LOCAL_ROUTE_STEPS, encodeRouteSteps(route.localRouteSteps))
                 put(KEY_SHOP_ENTRY_COORDS, route.shopEntryCoords)
                 put(KEY_AD_BUTTON_COORDS, route.adButtonCoords)
                 put(KEY_SUCCESS_COUNT, route.successCount)
@@ -332,6 +393,46 @@ class AdMemoryManager(context: Context) {
             array.put(obj)
         }
         return array
+    }
+
+    private fun encodeRouteSteps(steps: List<LocalRouteStep>): JSONArray {
+        val array = JSONArray()
+        for (step in steps) {
+            array.put(
+                JSONObject().apply {
+                    put("action", step.action)
+                    put("x", step.x)
+                    put("y", step.y)
+                    if (step.action == "swipe") {
+                        put("x2", step.x2)
+                        put("y2", step.y2)
+                    }
+                    put("delay_ms", step.delayMs)
+                }
+            )
+        }
+        return array
+    }
+
+    private fun decodeRouteSteps(array: JSONArray?): List<LocalRouteStep> {
+        if (array == null) return emptyList()
+        val result = ArrayList<LocalRouteStep>(array.length())
+        for (i in 0 until array.length()) {
+            val obj = array.optJSONObject(i) ?: continue
+            val action = obj.optString("action").trim().lowercase()
+            if (action.isEmpty()) continue
+            result.add(
+                LocalRouteStep(
+                    action = action,
+                    x = obj.optInt("x", 0).coerceIn(0, 1000),
+                    y = obj.optInt("y", 0).coerceIn(0, 1000),
+                    x2 = obj.optInt("x2", 0).coerceIn(0, 1000),
+                    y2 = obj.optInt("y2", 0).coerceIn(0, 1000),
+                    delayMs = obj.optLong("delay_ms", 2_000L).coerceIn(400L, 45_000L),
+                )
+            )
+        }
+        return result
     }
 
     private fun writeRootObject(root: JSONObject) {
@@ -346,6 +447,7 @@ class AdMemoryManager(context: Context) {
     companion object {
         const val MEMORY_FILE_NAME = "ads_memory.json"
         const val MAX_PATTERNS = 25
+        const val TRUSTED_SUCCESS_THRESHOLD = 2
         private const val MAX_GAME_ROUTES = 20
         private const val MAX_TRAPS_PER_PATTERN = 12
         private const val KEY_MAX_PATTERNS = "max_patterns"
@@ -353,6 +455,7 @@ class AdMemoryManager(context: Context) {
         private const val KEY_GAME_ROUTES = "game_routes"
         private const val KEY_AD_SIGNATURE = "ad_signature"
         private const val KEY_SUCCESSFUL_STEPS = "successful_steps"
+        private const val KEY_LOCAL_CLOSE_STEPS = "local_close_steps"
         private const val KEY_TRAPS_TO_AVOID = "traps_to_avoid"
         private const val KEY_SUCCESS_COUNT = "success_count"
         private const val KEY_FAIL_COUNT = "fail_count"
@@ -360,6 +463,7 @@ class AdMemoryManager(context: Context) {
         private const val KEY_PACKAGE_NAME = "package_name"
         private const val KEY_GAME_NAME = "game_name"
         private const val KEY_NAVIGATION_STEPS = "navigation_steps"
+        private const val KEY_LOCAL_ROUTE_STEPS = "local_route_steps"
         private const val KEY_SHOP_ENTRY_COORDS = "shop_entry_coords"
         private const val KEY_AD_BUTTON_COORDS = "ad_button_coords"
     }

@@ -110,7 +110,7 @@ class CycleForegroundService : Service() {
                 )
                 updateNotification("$header…")
 
-                val processed = accessibilityService.runAutonomousCycle(
+                val outcome = accessibilityService.runAutonomousCycle(
                     games = enabledGames,
                     apiKey = config.apiKey,
                     modelName = config.modelName,
@@ -120,13 +120,22 @@ class CycleForegroundService : Service() {
                 // Salida limpia al escritorio + reprogramación exacta + liberación inmediata de WakeLocks
                 accessibilityService.returnHome()
                 val totalCycles = prefs.recordCycleCompleted()
-                HourlyAlarmReceiver.scheduleNextCycle(
-                    this@CycleForegroundService,
-                    HourlyAlarmReceiver.INTERVAL_MINUTES,
-                )
+                val dynamicDelay = outcome.nextAlarmDelaySeconds
+                val nextLabel = if (dynamicDelay != null && dynamicDelay > 0L) {
+                    HourlyAlarmReceiver.scheduleNextCycleInSeconds(this@CycleForegroundService, dynamicDelay)
+                    val mins = dynamicDelay / 60L
+                    val secs = dynamicDelay % 60L
+                    if (mins > 0L) "${mins}m ${secs}s" else "${secs}s"
+                } else {
+                    HourlyAlarmReceiver.scheduleNextCycle(
+                        this@CycleForegroundService,
+                        HourlyAlarmReceiver.INTERVAL_MINUTES,
+                    )
+                    "60 min"
+                }
                 releaseAllWakeLocks()
 
-                val summary = "Ciclo #$totalCycles completado ($processed/${enabledGames.size} juegos). Pantalla liberada · próxima alarma en 60 min."
+                val summary = "Ciclo #$totalCycles completado (${outcome.processedGames}/${enabledGames.size} juegos). Pantalla liberada · próxima alarma en $nextLabel."
                 CycleStateHolder.finishCycle(summary)
                 postCompletionNotification(summary)
             } catch (_: CancellationException) {

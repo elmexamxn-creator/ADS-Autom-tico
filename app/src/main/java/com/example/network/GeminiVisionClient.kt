@@ -19,6 +19,7 @@ data class VisionDecision(
     val adSignature: String,
     val currencyBalance: Int = -1,
     val cooldownActive: Boolean = false,
+    val cooldownSecondsRemaining: Int = 0,
     val action: String,
     val x: Int,
     val y: Int,
@@ -168,11 +169,12 @@ Saldo inicial registrado antes del anuncio: $balanceContext
 ¿Ya se mostró anuncio en este intento?: $sawAd
 
 Analiza la captura adjunta y devuelve EXCLUSIVAMENTE un objeto JSON válido con este esquema exacto:
-{"screen_state":"loading|lobby|ad_playing|ad_action_ready|reward_confirmed|external_app","ad_signature":"nombre_red_o_anuncio","currency_balance":-1,"cooldown_active":false,"action":"wait|tap|swipe|back","x":0,"y":0,"x2":0,"y2":0,"reason":"breve explicacion en espanol"}
+{"screen_state":"loading|lobby|ad_playing|ad_action_ready|reward_confirmed|external_app","ad_signature":"nombre_red_o_anuncio","currency_balance":-1,"cooldown_active":false,"cooldown_seconds_remaining":0,"action":"wait|tap|swipe|back","x":0,"y":0,"x2":0,"y2":0,"reason":"breve explicacion en espanol"}
 
 Lectura obligatoria de saldo y enfriamiento:
 - "currency_balance": lee SIEMPRE el saldo numérico de gemas/zafiros/monedas visible en la parte superior del juego (ej. "1 524" -> 1524, "2,030" -> 2030). Si NO es visible en esta pantalla (ej. durante un anuncio), devuelve -1.
 - "cooldown_active": true si el botón de anuncio muestra un temporizador de enfriamiento encima (ej. "56min 49s", "59:12", "Enfriamiento"); false en caso contrario.
+- "cooldown_seconds_remaining": si "cooldown_active" es true y ves el tiempo restante, conviértelo EXACTAMENTE a segundos totales (ej. "57min 9s" -> 3429, "45s" -> 45, "1h 2m" -> 3720). Si no hay temporizador visible, devuelve 0.
 
 Reglas de coordenadas y acciones:
 - Coordenadas normalizadas de 0 a 1000 (0,0 arriba izquierda; 1000,1000 abajo derecha).
@@ -286,6 +288,7 @@ $knownPatternsSummary
         val signature = obj.optString("ad_signature", "anuncio_desconocido").trim().ifEmpty { "anuncio_desconocido" }
         val balance = parseCurrencyBalance(obj)
         val cooldown = obj.optBoolean("cooldown_active", false)
+        val cooldownSeconds = parseCooldownSeconds(obj)
 
         // Fallback to x1/y1 if model emits legacy keys for swipe start
         val x = if (obj.has("x") && !obj.isNull("x")) {
@@ -309,6 +312,7 @@ $knownPatternsSummary
             put("ad_signature", signature)
             put("currency_balance", balance)
             put("cooldown_active", cooldown)
+            put("cooldown_seconds_remaining", cooldownSeconds)
             put("action", action)
             put("x", x)
             put("y", y)
@@ -322,6 +326,7 @@ $knownPatternsSummary
             adSignature = signature,
             currencyBalance = balance,
             cooldownActive = cooldown,
+            cooldownSecondsRemaining = cooldownSeconds,
             action = action,
             x = x,
             y = y,
@@ -333,6 +338,16 @@ $knownPatternsSummary
             compressedWidth = compressed.width,
             compressedHeight = compressed.height,
         )
+    }
+
+    private fun parseCooldownSeconds(obj: JSONObject): Int {
+        if (!obj.has("cooldown_seconds_remaining") || obj.isNull("cooldown_seconds_remaining")) return 0
+        val raw = obj.opt("cooldown_seconds_remaining") ?: return 0
+        return when (raw) {
+            is Number -> raw.toInt().coerceAtLeast(0)
+            is String -> raw.trim().replace(Regex("[^0-9]"), "").toIntOrNull()?.coerceAtLeast(0) ?: 0
+            else -> 0
+        }
     }
 
     private data class CompressedImage(

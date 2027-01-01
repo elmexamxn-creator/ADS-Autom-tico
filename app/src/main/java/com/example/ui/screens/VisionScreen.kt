@@ -395,12 +395,19 @@ private fun LiveDecisionCard(decision: VisionDecision) {
                     )
                 }
                 if (decision.cooldownActive) {
+                    val cdText = if (decision.cooldownSecondsRemaining > 0) {
+                        val mins = decision.cooldownSecondsRemaining / 60
+                        val secs = decision.cooldownSecondsRemaining % 60
+                        if (mins > 0) "Enfriamiento: ${mins}m ${secs}s" else "Enfriamiento: ${secs}s"
+                    } else {
+                        "Enfriamiento activo"
+                    }
                     Surface(
                         color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.7f),
                         shape = RoundedCornerShape(999.dp),
                     ) {
                         Text(
-                            text = "Enfriamiento activo",
+                            text = cdText,
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onTertiaryContainer,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),

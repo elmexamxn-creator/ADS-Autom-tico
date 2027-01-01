@@ -80,9 +80,14 @@ class HourlyAlarmReceiver : BroadcastReceiver() {
         }
 
         fun scheduleNextCycle(context: Context, intervalMinutes: Long = INTERVAL_MINUTES): Boolean {
+            return scheduleNextCycleInSeconds(context, intervalMinutes * 60L)
+        }
+
+        fun scheduleNextCycleInSeconds(context: Context, delaySeconds: Long): Boolean {
+            val safeSeconds = delaySeconds.coerceAtLeast(15L)
             val appContext = context.applicationContext
             val alarmManager = appContext.getSystemService(AlarmManager::class.java) ?: return false
-            val triggerAtMs = System.currentTimeMillis() + intervalMinutes * 60_000L
+            val triggerAtMs = System.currentTimeMillis() + safeSeconds * 1_000L
             val pendingIntent = buildPendingIntent(appContext)
 
             val usedExact = runCatching {
@@ -103,7 +108,10 @@ class HourlyAlarmReceiver : BroadcastReceiver() {
 
             PreferencesManager(appContext).setCycleSchedule(enabled = true, nextAlarmEpochMs = triggerAtMs)
             val modeLabel = if (usedExact) "exacta" else "aproximada"
-            CycleStateHolder.appendLog("Próxima alarma ($modeLabel) en $intervalMinutes min.")
+            val mins = safeSeconds / 60L
+            val secs = safeSeconds % 60L
+            val formatted = if (mins > 0) "${mins}m ${secs}s" else "${secs}s"
+            CycleStateHolder.appendLog("Próxima alarma ($modeLabel) en $formatted.")
             return usedExact
         }
 

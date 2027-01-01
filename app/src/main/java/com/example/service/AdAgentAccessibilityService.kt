@@ -15,6 +15,7 @@ import android.view.accessibility.AccessibilityEvent
 import androidx.annotation.RequiresApi
 import com.example.data.AdMemoryManager
 import com.example.data.GameTarget
+import com.example.data.LocalRouteStep
 import com.example.network.GeminiVisionClient
 import com.example.network.VisionDecision
 import com.example.network.VisionResult
@@ -26,6 +27,11 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
 import kotlin.math.abs
+
+data class CycleOutcome(
+    val processedGames: Int,
+    val nextAlarmDelaySeconds: Long? = null,
+)
 
 class AdAgentAccessibilityService : AccessibilityService() {
 
@@ -70,16 +76,17 @@ class AdAgentAccessibilityService : AccessibilityService() {
 
     /**
      * Recorre secuencialmente únicamente los juegos activados en [games].
-     * Sin límite fijo de pasos: corre hasta confirmar cobro real de la recompensa,
-     * con un tiempo máximo de seguridad de 5 minutos reales por juego.
+     * Usa piloto automático local para rutas guardadas y cierre local en anuncios conocidos
+     * para reducir el consumo de tokens de Gemini.
      */
     suspend fun runAutonomousCycle(
         games: List<GameTarget>,
         apiKey: String,
         modelName: String,
         onStatusUpdate: (notificationText: String) -> Unit,
-    ): Int {
+    ): CycleOutcome {
         var processedGames = 0
+        var minCooldownDelaySeconds: Long? = null
 
         for ((index, game) in games.withIndex()) {
             if (!currentCoroutineContext().isActive) break
@@ -111,7 +118,7 @@ class AdAgentAccessibilityService : AccessibilityService() {
             launchGame(game.packageName)
             delay(INITIAL_LAUNCH_WAIT_MS)
 
-            runSingleGameLoop(
+            val gameCooldownDelay = runSingleGameLoop(
                 game = game,
                 gameLabel = label,
                 gameIndex = gamePosition,
@@ -120,6 +127,14 @@ class AdAgentAccessibilityService : AccessibilityService() {
                 modelName = modelName,
                 onStatusUpdate = onStatusUpdate,
             )
+
+            if (gameCooldownDelay != null && gameCooldownDelay > 0L) {
+                minCooldownDelaySeconds = if (minCooldownDelaySeconds == null) {
+                    gameCooldownDelay
+                } else {
+                    minOf(minCooldownDelaySeconds, gameCooldownDelay)
+                }
+            }
 
             CycleStateHolder.updateProgress(
                 status = "Cerrando $label y volviendo a Inicio…",
@@ -130,7 +145,10 @@ class AdAgentAccessibilityService : AccessibilityService() {
             delay(BETWEEN_GAMES_WAIT_MS)
         }
 
-        return processedGames
+        return CycleOutcome(
+            processedGames = processedGames,
+            nextAlarmDelaySeconds = minCooldownDelaySeconds,
+        )
     }
 
     private fun launchGame(packageName: String) {
@@ -147,7 +165,7 @@ class AdAgentAccessibilityService : AccessibilityService() {
         apiKey: String,
         modelName: String,
         onStatusUpdate: (String) -> Unit,
-    ) {
+    ): Long? {
         val startTimeMs = System.currentTimeMillis()
         var step = 0
         var rewardClaimed = false
@@ -161,6 +179,8 @@ class AdAgentAccessibilityService : AccessibilityService() {
         val recentAttempts = ArrayList<String>(4)
         val successfulSteps = ArrayList<String>(16)
         val navigationSteps = ArrayList<String>(16)
+        val localNavSteps = ArrayList<LocalRouteStep>(MAX_LOCAL_STEPS)
+        val localAdCloseSteps = ArrayList<LocalRouteStep>(MAX_LOCAL_STEPS)
         var shopEntryCoords = ""
         var adButtonCoords = ""
 
@@ -171,6 +191,22 @@ class AdAgentAccessibilityService : AccessibilityService() {
         var sameActionNoChangeCount = 0
         var stallRecoveries = 0
 
+        var triedLocalAdReplay = false
+        var awaitingLocalRouteCheck = false
+        var localRouteLoadingChecks = 0
+
+        // --- PILOTO AUTOMÁTICO LOCAL (0 llamadas a Gemini para navegar hasta el anuncio) ---
+        val savedRoute = memoryManager.getLocalRouteSteps(game.packageName)
+        if (savedRoute.isNotEmpty() && currentCoroutineContext().isActive) {
+            CycleStateHolder.appendLog(
+                "[$gameLabel] Piloto automático local: ejecutando ${savedRoute.size} pasos sin Gemini."
+            )
+            onStatusUpdate("$gameLabel ($gameIndex/$totalGames) · Piloto local (${savedRoute.size} pasos)")
+            replayLocalSteps(savedRoute, gameLabel)
+            localNavSteps.addAll(savedRoute.take(MAX_LOCAL_STEPS))
+            awaitingLocalRouteCheck = true
+        }
+
         while (currentCoroutineContext().isActive && !rewardClaimed) {
             // Protección extrema: 5 minutos reales por juego ante caídas de red o congelamiento
             if (System.currentTimeMillis() - startTimeMs >= GAME_SAFETY_TIMEOUT_MS) {
@@ -180,7 +216,7 @@ class AdAgentAccessibilityService : AccessibilityService() {
                     gameIndex = gameIndex,
                     step = step,
                 )
-                return
+                return null
             }
 
             step++
@@ -207,6 +243,24 @@ class AdAgentAccessibilityService : AccessibilityService() {
                     val stepDesc = formatGestureStep(gesture)
                     successfulSteps.add(stepDesc)
                     navigationSteps.add(stepDesc)
+
+                    val localStep = LocalRouteStep(
+                        action = if (gesture.isSwipe) "swipe" else "tap",
+                        x = gesture.x,
+                        y = gesture.y,
+                        x2 = gesture.x2,
+                        y2 = gesture.y2,
+                        delayMs = gesture.delayMs,
+                    )
+                    if (gesture.duringAd) {
+                        if (localAdCloseSteps.size < MAX_LOCAL_STEPS) {
+                            localAdCloseSteps.add(localStep)
+                        }
+                    } else if (!awaitingLocalRouteCheck) {
+                        if (localNavSteps.size < MAX_LOCAL_STEPS) {
+                            localNavSteps.add(localStep)
+                        }
+                    }
 
                     if (!gesture.isSwipe) {
                         val lowerReason = gesture.reason.lowercase()
@@ -268,6 +322,48 @@ class AdAgentAccessibilityService : AccessibilityService() {
                     }
 
                     val inAdNow = decision.screenState == "ad_playing" || decision.screenState == "ad_action_ready"
+
+                    // --- VALIDACIÓN DEL PILOTO AUTOMÁTICO LOCAL ---
+                    if (awaitingLocalRouteCheck) {
+                        when {
+                            inAdNow -> {
+                                awaitingLocalRouteCheck = false
+                                CycleStateHolder.appendLog(
+                                    "[$gameLabel] Ruta local exitosa: anuncio abierto con 0 llamadas de navegación."
+                                )
+                            }
+                            decision.cooldownActive && decision.screenState == "lobby" -> {
+                                awaitingLocalRouteCheck = false
+                                val delaySec = computeCooldownAlarmDelay(decision.cooldownSecondsRemaining)
+                                val logText = if (delaySec != null) {
+                                    "[$gameLabel] Ruta local llegó a enfriamiento (${decision.cooldownSecondsRemaining}s). Programando alarma en ${delaySec}s."
+                                } else {
+                                    "[$gameLabel] Ruta local llegó a enfriamiento activo. Saliendo del juego."
+                                }
+                                CycleStateHolder.appendLog(logText)
+                                bitmap.recycle()
+                                return delaySec
+                            }
+                            decision.screenState == "loading" && localRouteLoadingChecks < MAX_LOCAL_LOADING_CHECKS -> {
+                                localRouteLoadingChecks++
+                                CycleStateHolder.appendLog(
+                                    "[$gameLabel] Pantalla cargando tras ruta local ($localRouteLoadingChecks/$MAX_LOCAL_LOADING_CHECKS). Esperando 3s…"
+                                )
+                                delay(3_000L)
+                                bitmap.recycle()
+                                continue
+                            }
+                            else -> {
+                                awaitingLocalRouteCheck = false
+                                memoryManager.clearLocalRoute(game.packageName)
+                                localNavSteps.clear()
+                                CycleStateHolder.appendLog(
+                                    "[$gameLabel] Ruta local no abrió anuncio (${decision.screenState}). Borrada; volviendo a exploración con Gemini."
+                                )
+                            }
+                        }
+                    }
+
                     if (inAdNow) {
                         sawAd = true
                     }
@@ -291,6 +387,23 @@ class AdAgentAccessibilityService : AccessibilityService() {
                     val balanceSuffix = if (latestBalance >= 0) " • Saldo: $latestBalance" else ""
                     onStatusUpdate("$gameLabel · Paso $step$balanceSuffix → ${decision.action}")
 
+                    // --- EJECUCIÓN LOCAL DE ANUNCIOS CONOCIDOS (success_count >= 2) ---
+                    if (inAdNow && !triedLocalAdReplay) {
+                        val trusted = memoryManager.getTrustedAdPattern(decision.adSignature)
+                        if (trusted != null) {
+                            triedLocalAdReplay = true
+                            CycleStateHolder.appendLog(
+                                "[$gameLabel] Anuncio conocido [${trusted.adSignature}] (ok=${trusted.successCount}): ejecutando ${trusted.localCloseSteps.size} pasos locales."
+                            )
+                            onStatusUpdate("$gameLabel · Cierre local [${trusted.adSignature}]")
+                            replayLocalSteps(trusted.localCloseSteps, gameLabel)
+                            localAdCloseSteps.clear()
+                            localAdCloseSteps.addAll(trusted.localCloseSteps.take(MAX_LOCAL_STEPS))
+                            bitmap.recycle()
+                            continue
+                        }
+                    }
+
                     // --- VERIFICACIÓN SOBRE LA TIENDA LIMPIA (No salir sobre modal oscuro de "10 zafiros") ---
                     val balanceIncreased = initialBalance >= 0 && decision.currencyBalance > initialBalance
                     val isCleanShop = sawAd && decision.screenState == "lobby"
@@ -301,6 +414,11 @@ class AdAgentAccessibilityService : AccessibilityService() {
                         } else {
                             "Enfriamiento activo detectado"
                         }
+                        val delaySec = if (decision.cooldownActive) {
+                            computeCooldownAlarmDelay(decision.cooldownSecondsRemaining)
+                        } else {
+                            null
+                        }
                         CycleStateHolder.appendLog("[$gameLabel] Tienda limpia verificada ($reasonTag). Guardando éxito…")
                         saveConfirmedSuccess(
                             game = game,
@@ -308,12 +426,14 @@ class AdAgentAccessibilityService : AccessibilityService() {
                             signature = lastSignature,
                             successfulSteps = successfulSteps,
                             navigationSteps = navigationSteps,
+                            localRouteSteps = localNavSteps,
+                            localCloseSteps = localAdCloseSteps,
                             shopEntryCoords = shopEntryCoords,
                             adButtonCoords = adButtonCoords,
                         )
                         rewardClaimed = true
                         bitmap.recycle()
-                        break
+                        return delaySec
                     }
 
                     // Si el modelo dijo reward_confirmed pero aún vemos un saldo igual o sin cooldown,
@@ -325,6 +445,11 @@ class AdAgentAccessibilityService : AccessibilityService() {
                             } else {
                                 "Enfriamiento activo confirmado"
                             }
+                            val delaySec = if (decision.cooldownActive) {
+                                computeCooldownAlarmDelay(decision.cooldownSecondsRemaining)
+                            } else {
+                                null
+                            }
                             CycleStateHolder.appendLog("[$gameLabel] Recompensa verificada ($reasonTag). Guardando éxito…")
                             saveConfirmedSuccess(
                                 game = game,
@@ -332,17 +457,24 @@ class AdAgentAccessibilityService : AccessibilityService() {
                                 signature = lastSignature,
                                 successfulSteps = successfulSteps,
                                 navigationSteps = navigationSteps,
+                                localRouteSteps = localNavSteps,
+                                localCloseSteps = localAdCloseSteps,
                                 shopEntryCoords = shopEntryCoords,
                                 adButtonCoords = adButtonCoords,
                             )
                             rewardClaimed = true
                             bitmap.recycle()
-                            break
+                            return delaySec
                         } else {
                             CycleStateHolder.appendLog(
                                 "[$gameLabel] Modal o confirmación sin tienda limpia verificada. Tocando (500,500) y esperando 3s…"
                             )
                             performNormalizedTap(500, 500)
+                            if (localAdCloseSteps.size < MAX_LOCAL_STEPS) {
+                                localAdCloseSteps.add(
+                                    LocalRouteStep(action = "tap", x = 500, y = 500, delayMs = REWARD_MODAL_WAIT_MS)
+                                )
+                            }
                             delay(REWARD_MODAL_WAIT_MS)
                             bitmap.recycle()
                             continue
@@ -358,13 +490,21 @@ class AdAgentAccessibilityService : AccessibilityService() {
                             "[$gameLabel] Tienda limpia: el anuncio no acreditó (saldo sigue en $initialBalance y sin cooldown). Reintentando…"
                         )
                         sawAd = false
+                        triedLocalAdReplay = false
+                        localAdCloseSteps.clear()
                     }
 
                     // Si el juego ya estaba en enfriamiento antes de abrir anuncio en la tienda
                     if (!sawAd && decision.cooldownActive && decision.screenState == "lobby") {
-                        CycleStateHolder.appendLog("[$gameLabel] Botón de anuncio ya en enfriamiento. Pasando al siguiente juego.")
+                        val delaySec = computeCooldownAlarmDelay(decision.cooldownSecondsRemaining)
+                        val logText = if (delaySec != null) {
+                            "[$gameLabel] Enfriamiento detectado (${decision.cooldownSecondsRemaining}s). Saliendo y programando alarma en ${delaySec}s."
+                        } else {
+                            "[$gameLabel] Botón de anuncio ya en enfriamiento. Pasando al siguiente juego."
+                        }
+                        CycleStateHolder.appendLog(logText)
                         bitmap.recycle()
-                        break
+                        return delaySec
                     }
 
                     // --- PROTECCIÓN CONTRA CONGELAMIENTO: misma acción+coords 8 veces seguidas sin cambio ---
@@ -402,7 +542,14 @@ class AdAgentAccessibilityService : AccessibilityService() {
                     }
 
                     // --- EJECUCIÓN DE ACCIÓN (Nunca salir ni presionar Recientes durante un anuncio) ---
-                    executeDecisionAction(decision, gameLabel, successfulSteps) { gesture ->
+                    executeDecisionAction(
+                        decision = decision,
+                        gameLabel = gameLabel,
+                        duringAd = inAdNow,
+                        successfulSteps = successfulSteps,
+                        localNavSteps = localNavSteps,
+                        localAdCloseSteps = localAdCloseSteps,
+                    ) { gesture ->
                         pendingAction = gesture
                     }
                 }
@@ -412,6 +559,41 @@ class AdAgentAccessibilityService : AccessibilityService() {
                 bitmap.recycle()
             }
         }
+        return null
+    }
+
+    private suspend fun replayLocalSteps(steps: List<LocalRouteStep>, gameLabel: String) {
+        for (step in steps) {
+            if (!currentCoroutineContext().isActive) return
+            when (step.action) {
+                "tap" -> {
+                    performNormalizedTap(step.x, step.y)
+                    delay(step.delayMs.coerceIn(600L, 12_000L))
+                }
+                "swipe" -> {
+                    performNormalizedSwipe(step.x, step.y, step.x2, step.y2, SWIPE_DURATION_MS)
+                    delay(step.delayMs.coerceIn(600L, 12_000L))
+                }
+                "back" -> {
+                    performGlobalAction(GLOBAL_ACTION_BACK)
+                    delay(step.delayMs.coerceIn(600L, 10_000L))
+                }
+                "wait" -> {
+                    delay(step.delayMs.coerceIn(500L, 45_000L))
+                }
+                else -> {
+                    CycleStateHolder.appendLog("[$gameLabel] Paso local desconocido: ${step.action}")
+                }
+            }
+        }
+    }
+
+    private fun computeCooldownAlarmDelay(cooldownSecondsRemaining: Int): Long? {
+        return if (cooldownSecondsRemaining > 0) {
+            cooldownSecondsRemaining.toLong() + COOLDOWN_BUFFER_SECONDS
+        } else {
+            null
+        }
     }
 
     private fun saveConfirmedSuccess(
@@ -420,27 +602,39 @@ class AdAgentAccessibilityService : AccessibilityService() {
         signature: String,
         successfulSteps: List<String>,
         navigationSteps: List<String>,
+        localRouteSteps: List<LocalRouteStep>,
+        localCloseSteps: List<LocalRouteStep>,
         shopEntryCoords: String,
         adButtonCoords: String,
     ) {
         val adStepsText = successfulSteps.joinToString(" -> ").ifBlank { "esperar -> recompensa" }
-        memoryManager.recordSuccess(signature, adStepsText)
+        memoryManager.recordSuccess(
+            adSignature = signature,
+            stepDescription = adStepsText,
+            localCloseSteps = localCloseSteps.take(MAX_LOCAL_STEPS),
+        )
 
         val navStepsText = navigationSteps.joinToString(" -> ").ifBlank { adStepsText }
         memoryManager.recordGameRoute(
             packageName = game.packageName,
             gameName = gameLabel,
             navigationSteps = navStepsText,
+            localRouteSteps = localRouteSteps.take(MAX_LOCAL_STEPS),
             shopEntryCoords = shopEntryCoords,
             adButtonCoords = adButtonCoords,
         )
-        CycleStateHolder.appendLog("Éxito guardado en ads_memory.json: [$gameLabel / $signature].")
+        CycleStateHolder.appendLog(
+            "Éxito guardado en ads_memory.json: [$gameLabel / $signature] (ruta=${localRouteSteps.size}, cierre=${localCloseSteps.size})."
+        )
     }
 
     private suspend fun executeDecisionAction(
         decision: VisionDecision,
         gameLabel: String,
+        duringAd: Boolean,
         successfulSteps: MutableList<String>,
+        localNavSteps: MutableList<LocalRouteStep>,
+        localAdCloseSteps: MutableList<LocalRouteStep>,
         onGestureDispatched: (PendingGesture) -> Unit,
     ) {
         if (decision.screenState == "external_app") {
@@ -453,23 +647,6 @@ class AdAgentAccessibilityService : AccessibilityService() {
 
         when (decision.action) {
             "tap" -> {
-                val tapped = performNormalizedTap(decision.x, decision.y)
-                if (tapped) {
-                    onGestureDispatched(
-                        PendingGesture(
-                            isSwipe = false,
-                            x = decision.x,
-                            y = decision.y,
-                            x2 = decision.x,
-                            y2 = decision.y,
-                            signature = decision.adSignature,
-                            state = decision.screenState,
-                            reason = decision.reason,
-                        )
-                    )
-                } else {
-                    CycleStateHolder.appendLog("[$gameLabel] Falló tap en (${decision.x},${decision.y}).")
-                }
                 // Modal oscuro de premio (centro ~500,500) -> esperar 3s para capturar tienda limpia;
                 // flecha/X en esquinas -> esperar 5s para verificar segunda etapa del anuncio.
                 val lowerReason = decision.reason.lowercase()
@@ -484,6 +661,26 @@ class AdAgentAccessibilityService : AccessibilityService() {
                     decision.screenState == "ad_action_ready" && looksLikeRewardModal -> REWARD_MODAL_WAIT_MS
                     decision.screenState == "ad_action_ready" -> AD_STAGE_WAIT_MS
                     else -> AFTER_TAP_WAIT_MS
+                }
+
+                val tapped = performNormalizedTap(decision.x, decision.y)
+                if (tapped) {
+                    onGestureDispatched(
+                        PendingGesture(
+                            isSwipe = false,
+                            x = decision.x,
+                            y = decision.y,
+                            x2 = decision.x,
+                            y2 = decision.y,
+                            signature = decision.adSignature,
+                            state = decision.screenState,
+                            reason = decision.reason,
+                            delayMs = waitAfterTap,
+                            duringAd = duringAd,
+                        )
+                    )
+                } else {
+                    CycleStateHolder.appendLog("[$gameLabel] Falló tap en (${decision.x},${decision.y}).")
                 }
                 delay(waitAfterTap)
             }
@@ -507,6 +704,8 @@ class AdAgentAccessibilityService : AccessibilityService() {
                             signature = decision.adSignature,
                             state = decision.screenState,
                             reason = decision.reason,
+                            delayMs = AFTER_SWIPE_WAIT_MS,
+                            duringAd = duringAd,
                         )
                     )
                 } else {
@@ -520,6 +719,12 @@ class AdAgentAccessibilityService : AccessibilityService() {
             "back" -> {
                 performGlobalAction(GLOBAL_ACTION_BACK)
                 successfulSteps.add("atras")
+                val backStep = LocalRouteStep(action = "back", delayMs = 2_000L)
+                if (duringAd) {
+                    if (localAdCloseSteps.size < MAX_LOCAL_STEPS) localAdCloseSteps.add(backStep)
+                } else {
+                    if (localNavSteps.size < MAX_LOCAL_STEPS) localNavSteps.add(backStep)
+                }
                 delay(2_000L)
             }
 
@@ -531,6 +736,9 @@ class AdAgentAccessibilityService : AccessibilityService() {
                     else -> 2_200L
                 }
                 successfulSteps.add("esperar ${waitMs / 1000}s")
+                if (duringAd && localAdCloseSteps.size < MAX_LOCAL_STEPS) {
+                    localAdCloseSteps.add(LocalRouteStep(action = "wait", delayMs = waitMs))
+                }
                 delay(waitMs)
             }
         }
@@ -714,11 +922,16 @@ class AdAgentAccessibilityService : AccessibilityService() {
         val signature: String,
         val state: String,
         val reason: String,
+        val delayMs: Long,
+        val duringAd: Boolean,
     )
 
     companion object {
         private const val GAME_SAFETY_TIMEOUT_MS = 5 * 60_000L
         private const val STUCK_REPEAT_LIMIT = 8
+        private const val MAX_LOCAL_STEPS = 15
+        private const val MAX_LOCAL_LOADING_CHECKS = 2
+        private const val COOLDOWN_BUFFER_SECONDS = 10L
         private const val TAP_DURATION_MS = 90L
         private const val SWIPE_DURATION_MS = 400L
         private const val SCREENSHOT_TIMEOUT_MS = 8_000L

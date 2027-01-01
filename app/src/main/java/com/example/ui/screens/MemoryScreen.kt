@@ -293,8 +293,13 @@ private fun GameRouteCard(
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.secondary,
                     )
+                    val localTag = if (route.localRouteSteps.isNotEmpty()) {
+                        " · ${route.localRouteSteps.size} pasos locales"
+                    } else {
+                        ""
+                    }
                     Text(
-                        text = "${route.packageName} · ok: ${route.successCount}",
+                        text = "${route.packageName} · ok: ${route.successCount}$localTag",
                         style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -360,8 +365,16 @@ private fun PatternCard(
                         style = MaterialTheme.typography.titleMedium.copy(fontFamily = JetBrainsMonoFontFamily),
                         color = MaterialTheme.colorScheme.onSurface,
                     )
+                    val closeTag = if (
+                        pattern.successCount >= AdMemoryManager.TRUSTED_SUCCESS_THRESHOLD &&
+                        pattern.localCloseSteps.isNotEmpty()
+                    ) {
+                        " · cierre local (${pattern.localCloseSteps.size})"
+                    } else {
+                        ""
+                    }
                     Text(
-                        text = "ok: ${pattern.successCount} · fail: ${pattern.failCount} · ${pattern.lastUpdated}",
+                        text = "ok: ${pattern.successCount} · fail: ${pattern.failCount}$closeTag · ${pattern.lastUpdated}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
