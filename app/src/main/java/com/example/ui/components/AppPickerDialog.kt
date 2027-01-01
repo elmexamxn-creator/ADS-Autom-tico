@@ -50,6 +50,7 @@ fun AppPickerDialog(
     apps: List<LaunchableApp>,
     onAddGame: (packageName: String, displayName: String) -> Unit,
     onDismiss: () -> Unit,
+    title: String? = null,
 ) {
     var selectedTab by remember { mutableIntStateOf(0) }
     var searchQuery by remember { mutableStateOf("") }
@@ -67,7 +68,7 @@ fun AppPickerDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(text = stringResource(R.string.app_picker_title)) },
+        title = { Text(text = title ?: stringResource(R.string.app_picker_title)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 PrimaryTabRow(

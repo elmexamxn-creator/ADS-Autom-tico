@@ -2036,6 +2036,217 @@ class AdAgentAccessibilityService : AccessibilityService() {
                     if (emergencyStopRequested) return false
                     delay(step.delayMs.coerceIn(600L, AdMemoryManager.MAX_STEP_DELAY_MS))
                 }
+                "find_text" -> {
+                    val query = step.queryText.trim()
+                    if (query.isEmpty()) {
+                        CycleStateHolder.appendLog("[$gameLabel] Búsqueda OCR sin texto configurado en paso $stepNum.")
+                        if (!step.optionalSkip) return false
+                    } else {
+                        val timeoutMs = if (step.optionalSkip) {
+                            OPTIONAL_IMAGE_TIMEOUT_MS
+                        } else {
+                            REQUIRED_IMAGE_TIMEOUT_MS
+                        }
+                        var deadlineMs = System.currentTimeMillis() + timeoutMs
+                        var matched: OcrMatchResult? = null
+                        var matchedScreenPreview: Bitmap? = null
+
+                        while (currentCoroutineContext().isActive && !emergencyStopRequested) {
+                            if (pendingStepJumpDelta != 0) {
+                                idx = (idx + pendingStepJumpDelta).coerceIn(0, steps.lastIndex)
+                                pendingStepJumpDelta = 0
+                                jumpedStep = true
+                                break
+                            }
+                            if (isExecutionPaused) {
+                                liveAuditOverlay.updateExecutionState(
+                                    step = stepNum,
+                                    total = steps.size,
+                                    statusLabel = "Pausado OCR \"$query\"",
+                                    paused = true,
+                                )
+                                delay(200L)
+                                deadlineMs += 200L
+                                continue
+                            }
+                            val remainingSec = ((deadlineMs - System.currentTimeMillis()).coerceAtLeast(0L) + 999L) / 1_000L
+                            liveAuditOverlay.updateExecutionState(
+                                step = stepNum,
+                                total = steps.size,
+                                statusLabel = "OCR \"$query\" (${remainingSec}s)",
+                                paused = false,
+                            )
+                            val screen = takeLiveScreenshot()
+                            if (screen != null) {
+                                val res = OcrTextMatcher.findText(screen, query)
+                                if (res.found) {
+                                    matched = res
+                                    if (captureAudit) {
+                                        matchedScreenPreview = createPreviewCopy(screen)
+                                    }
+                                    screen.recycle()
+                                    break
+                                }
+                                screen.recycle()
+                            }
+                            if (System.currentTimeMillis() >= deadlineMs) break
+                            delay(IMAGE_POLL_INTERVAL_MS)
+                        }
+
+                        if (emergencyStopRequested) {
+                            matchedScreenPreview?.recycle()
+                            return false
+                        }
+
+                        if (!jumpedStep) {
+                            val hit = matched
+                            if (hit == null) {
+                                val modeTag = if (step.optionalSkip) "Opcional" else "Obligatorio"
+                                val logMsg = "[$gameLabel] OCR $modeTag: \"$query\" no apareció en ${timeoutMs / 1_000L}s."
+                                CycleStateHolder.appendLog(logMsg)
+                                if (captureAudit) {
+                                    val failThumb = takeLiveScreenshot()?.let { raw ->
+                                        createPreviewCopy(raw).also { raw.recycle() }
+                                    }
+                                    CycleStateHolder.recordAuditEntry(
+                                        gameLabel = gameLabel,
+                                        screenState = if (step.optionalSkip) "ocr_omitido" else "ocr_no_encontrado",
+                                        actionText = actionText,
+                                        actionType = "wait",
+                                        origin = origin,
+                                        reason = logMsg,
+                                        screenshot = failThumb,
+                                    )
+                                }
+                                if (!step.optionalSkip) return false
+                            } else {
+                                val blockMsg = evaluateMillionLordsHardBlock(hit.centerX, hit.centerY)
+                                if (blockMsg != null) {
+                                    lastHardBlockMessage = blockMsg
+                                    CycleStateHolder.appendLog("$blockMsg [OCR: \"$query\"]")
+                                    CycleStateHolder.recordAuditEntry(
+                                        gameLabel = gameLabel,
+                                        screenState = "bloqueo_fisico",
+                                        actionText = "OCR($query)->(${hit.centerX},${hit.centerY})",
+                                        actionType = "blocked",
+                                        x = hit.centerX,
+                                        y = hit.centerY,
+                                        origin = "Bloqueo Físico",
+                                        reason = blockMsg,
+                                        screenshot = matchedScreenPreview,
+                                    )
+                                    return false
+                                }
+                                liveAuditOverlay.updateExecutionState(
+                                    step = stepNum,
+                                    total = steps.size,
+                                    statusLabel = "¡OCR! \"${hit.matchedText.take(20)}\" (${hit.centerX},${hit.centerY})",
+                                    paused = isExecutionPaused,
+                                )
+                                CycleStateHolder.appendLog(
+                                    "[$gameLabel] OCR encontró \"${hit.matchedText}\" en (${hit.centerX},${hit.centerY}) (0 tokens)."
+                                )
+                                if (captureAudit) {
+                                    CycleStateHolder.recordAuditEntry(
+                                        gameLabel = gameLabel,
+                                        screenState = "find_text",
+                                        actionText = "OCR($query)",
+                                        actionType = "tap",
+                                        x = hit.centerX,
+                                        y = hit.centerY,
+                                        origin = origin,
+                                        reason = "ML Kit local encontró \"${hit.matchedText}\" en (${hit.centerX},${hit.centerY})",
+                                        screenshot = matchedScreenPreview,
+                                    )
+                                }
+                                liveAuditOverlay.showGestureIndicatorAndWait(
+                                    normX = hit.centerX,
+                                    normY = hit.centerY,
+                                    isSwipe = false,
+                                    durationMs = LiveAuditOverlay.FIND_IMAGE_INDICATOR_MS,
+                                )
+                                if (emergencyStopRequested) return false
+                                performNormalizedTap(hit.centerX, hit.centerY, showIndicator = false)
+                                if (emergencyStopRequested || lastHardBlockMessage != null) return false
+                                delay(step.delayMs.coerceIn(600L, AdMemoryManager.MAX_STEP_DELAY_MS))
+                            }
+                        }
+                    }
+                }
+                "path" -> {
+                    val points = AdMemoryManager.parsePathPoints(step.pathPoints)
+                    if (points.size < 2) {
+                        CycleStateHolder.appendLog("[$gameLabel] Ruta multi-puntos inválida en paso $stepNum (mínimo 2 puntos).")
+                        return false
+                    }
+                    for ((px, py) in points) {
+                        val blockMsg = evaluateMillionLordsHardBlock(px, py)
+                        if (blockMsg != null) {
+                            lastHardBlockMessage = blockMsg
+                            CycleStateHolder.appendLog("$blockMsg [Ruta multi-puntos]")
+                            CycleStateHolder.recordAuditEntry(
+                                gameLabel = gameLabel,
+                                screenState = "bloqueo_fisico",
+                                actionText = actionText,
+                                actionType = "blocked",
+                                x = px,
+                                y = py,
+                                origin = "Bloqueo Físico",
+                                reason = blockMsg,
+                                screenshot = thumb,
+                            )
+                            return false
+                        }
+                    }
+                    if (captureAudit) {
+                        CycleStateHolder.recordAuditEntry(
+                            gameLabel = gameLabel,
+                            screenState = "ruta_fija",
+                            actionText = actionText,
+                            actionType = "swipe",
+                            x = points.first().first,
+                            y = points.first().second,
+                            x2 = points.last().first,
+                            y2 = points.last().second,
+                            origin = origin,
+                            reason = "Trazado continuo de ${points.size} puntos (${step.durationMs}ms)",
+                            screenshot = thumb,
+                        )
+                    }
+                    performNormalizedPath(
+                        points = points,
+                        durationMs = step.durationMs.coerceIn(
+                            LocalRouteStep.MIN_PATH_DURATION_MS,
+                            LocalRouteStep.MAX_PATH_DURATION_MS,
+                        ),
+                    )
+                    if (emergencyStopRequested) return false
+                    delay(step.delayMs.coerceIn(600L, AdMemoryManager.MAX_STEP_DELAY_MS))
+                }
+                "open_app" -> {
+                    val pkg = step.targetPackage.trim()
+                    if (pkg.isEmpty() || packageManager.getLaunchIntentForPackage(pkg) == null) {
+                        CycleStateHolder.appendLog("[$gameLabel] App no instalada o paquete vacío: $pkg")
+                        return false
+                    }
+                    if (captureAudit) {
+                        CycleStateHolder.recordAuditEntry(
+                            gameLabel = gameLabel,
+                            screenState = "ruta_fija",
+                            actionText = actionText,
+                            actionType = "open_app",
+                            origin = origin,
+                            reason = "Abrir app $pkg (Paso $stepNum/${steps.size})",
+                            screenshot = thumb,
+                        )
+                    }
+                    activePackageName = pkg
+                    activeInShopContext = false
+                    activeDuringAd = false
+                    launchGame(pkg)
+                    if (emergencyStopRequested) return false
+                    delay(step.delayMs.coerceIn(600L, AdMemoryManager.MAX_STEP_DELAY_MS))
+                }
                 "wait" -> {
                     if (captureAudit) {
                         CycleStateHolder.recordAuditEntry(
@@ -2065,12 +2276,21 @@ class AdAgentAccessibilityService : AccessibilityService() {
     private fun formatStepShortLabel(step: LocalRouteStep): String = when (step.action) {
         "tap" -> "TAP(${step.x},${step.y})"
         "swipe" -> "SWIPE(${step.x},${step.y}->${step.x2},${step.y2})"
+        "path" -> {
+            val count = AdMemoryManager.parsePathPoints(step.pathPoints).size
+            "RUTA($count pts)"
+        }
+        "open_app" -> "APP(${step.targetPackage.substringAfterLast('.')})"
         "back" -> "BACK"
         "home" -> "HOME"
         "recent_close" -> "RECIENTES"
         "find_image" -> {
             val name = step.label.ifBlank { "imagen" }
             "IMG($name, ${step.similarityPercent}%)"
+        }
+        "find_text" -> {
+            val q = step.queryText.ifBlank { step.label }.take(18)
+            "OCR(\"$q\")"
         }
         "wait" -> {
             val secs = step.delayMs / 1_000L
@@ -2343,6 +2563,39 @@ class AdAgentAccessibilityService : AccessibilityService() {
         val stroke = GestureDescription.StrokeDescription(path, 0L, TAP_DURATION_MS)
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
         return dispatchGestureSuspended(gesture, timeoutMs = 3_000L)
+    }
+
+    private suspend fun performNormalizedPath(
+        points: List<Pair<Int, Int>>,
+        durationMs: Long,
+        showIndicator: Boolean = true,
+    ): Boolean {
+        if (emergencyStopRequested || points.size < 2) return false
+        if (showIndicator) {
+            liveAuditOverlay.showGestureIndicatorAndWait(
+                normX = points.first().first,
+                normY = points.first().second,
+                normX2 = points.last().first,
+                normY2 = points.last().second,
+                isSwipe = true,
+            )
+            if (emergencyStopRequested) return false
+        }
+        val (screenW, screenH) = getDisplayDimensions()
+        val path = Path().apply {
+            points.forEachIndexed { index, (nx, ny) ->
+                val px = (nx.coerceIn(0, 1000) / 1000f * screenW).coerceIn(1f, (screenW - 1).toFloat())
+                val py = (ny.coerceIn(0, 1000) / 1000f * screenH).coerceIn(1f, (screenH - 1).toFloat())
+                if (index == 0) moveTo(px, py) else lineTo(px, py)
+            }
+        }
+        val safeDuration = durationMs.coerceIn(
+            LocalRouteStep.MIN_PATH_DURATION_MS,
+            LocalRouteStep.MAX_PATH_DURATION_MS,
+        )
+        val stroke = GestureDescription.StrokeDescription(path, 0L, safeDuration)
+        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+        return dispatchGestureSuspended(gesture, timeoutMs = safeDuration + 3_000L)
     }
 
     private suspend fun performNormalizedSwipe(

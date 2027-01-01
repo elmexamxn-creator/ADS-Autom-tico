@@ -22,11 +22,18 @@ data class LocalRouteStep(
     val imagePath: String = "",
     val similarityPercent: Int = DEFAULT_SIMILARITY_PERCENT,
     val optionalSkip: Boolean = false,
+    val queryText: String = "",
+    val pathPoints: String = "",
+    val durationMs: Long = DEFAULT_PATH_DURATION_MS,
+    val targetPackage: String = "",
 ) {
     companion object {
         const val MIN_SIMILARITY_PERCENT = 70
         const val MAX_SIMILARITY_PERCENT = 99
         const val DEFAULT_SIMILARITY_PERCENT = 85
+        const val DEFAULT_PATH_DURATION_MS = 1_200L
+        const val MIN_PATH_DURATION_MS = 250L
+        const val MAX_PATH_DURATION_MS = 10_000L
     }
 }
 
@@ -678,6 +685,23 @@ class AdMemoryManager(context: Context) {
             )
             put("optional_skip", step.optionalSkip)
         }
+        if (step.action == "find_text") {
+            put("query_text", step.queryText.trim())
+            put("optional_skip", step.optionalSkip)
+        }
+        if (step.action == "path") {
+            put("path_points", step.pathPoints.trim())
+            put(
+                "duration_ms",
+                step.durationMs.coerceIn(
+                    LocalRouteStep.MIN_PATH_DURATION_MS,
+                    LocalRouteStep.MAX_PATH_DURATION_MS,
+                ),
+            )
+        }
+        if (step.action == "open_app") {
+            put("target_package", step.targetPackage.trim())
+        }
     }
 
     private fun decodeSingleStep(obj: JSONObject?): LocalRouteStep? {
@@ -696,6 +720,11 @@ class AdMemoryManager(context: Context) {
             similarityPercent = obj.optInt("similarity_percent", LocalRouteStep.DEFAULT_SIMILARITY_PERCENT)
                 .coerceIn(LocalRouteStep.MIN_SIMILARITY_PERCENT, LocalRouteStep.MAX_SIMILARITY_PERCENT),
             optionalSkip = obj.optBoolean("optional_skip", false),
+            queryText = obj.optString("query_text", "").trim(),
+            pathPoints = obj.optString("path_points", "").trim(),
+            durationMs = obj.optLong("duration_ms", LocalRouteStep.DEFAULT_PATH_DURATION_MS)
+                .coerceIn(LocalRouteStep.MIN_PATH_DURATION_MS, LocalRouteStep.MAX_PATH_DURATION_MS),
+            targetPackage = obj.optString("target_package", "").trim(),
         )
     }
 
@@ -768,9 +797,37 @@ class AdMemoryManager(context: Context) {
                         val opt = if (step.optionalSkip) ",opc" else ""
                         "IMG($tag,${step.similarityPercent}%$opt)"
                     }
+                    "find_text" -> {
+                        val q = step.queryText.ifBlank { step.label }.replace("\"", "")
+                        val opt = if (step.optionalSkip) ",opc" else ""
+                        "OCR(\"$q\"$opt)"
+                    }
+                    "path" -> {
+                        val pts = parsePathPoints(step.pathPoints)
+                        if (pts.isNotEmpty()) {
+                            "PATH(${pts.joinToString(",") { "${it.first}:${it.second}" }})"
+                        } else {
+                            "PATH()"
+                        }
+                    }
+                    "open_app" -> "APP(${step.targetPackage})"
                     else -> step.action.uppercase()
                 }
             }
+        }
+
+        fun parsePathPoints(raw: String): List<Pair<Int, Int>> {
+            if (raw.isBlank()) return emptyList()
+            val matches = Regex("""(\d{1,4})\s*[,:]\s*(\d{1,4})""").findAll(raw)
+            return matches.map { m ->
+                val x = m.groupValues[1].toInt().coerceIn(0, 1000)
+                val y = m.groupValues[2].toInt().coerceIn(0, 1000)
+                x to y
+            }.toList()
+        }
+
+        fun formatPathPoints(points: List<Pair<Int, Int>>): String {
+            return points.joinToString(" -> ") { "${it.first},${it.second}" }
         }
 
         fun parseRouteScript(raw: String): Result<List<LocalRouteStep>> {
@@ -808,6 +865,69 @@ class AdMemoryManager(context: Context) {
                         result.add(LocalRouteStep(action = "recent_close", delayMs = 1_000L, label = "App reciente (Cerrar)"))
                     }
 
+                    upper.startsWith("OCR") -> {
+                        val inside = token.substringAfter("(", "").substringBeforeLast(")", "").trim()
+                        if (inside.isEmpty()) {
+                            return Result.failure(IllegalArgumentException("OCR inválido: \"$token\" (ej. OCR(\"Zafiros\"))"))
+                        }
+                        val optional = inside.endsWith(",opc", ignoreCase = true) ||
+                            inside.endsWith(",opcional", ignoreCase = true)
+                        val query = inside
+                            .replace(Regex(""",\s*opc(?:ional)?$""", RegexOption.IGNORE_CASE), "")
+                            .trim()
+                            .trim('"', '\'')
+                        if (query.isEmpty()) {
+                            return Result.failure(IllegalArgumentException("OCR sin texto: \"$token\""))
+                        }
+                        result.add(
+                            LocalRouteStep(
+                                action = "find_text",
+                                queryText = query,
+                                optionalSkip = optional,
+                                delayMs = 1_500L,
+                                label = "OCR: \"$query\"",
+                            )
+                        )
+                    }
+
+                    upper.startsWith("PATH") -> {
+                        val inside = token.substringAfter("(", "").substringBeforeLast(")", "").trim()
+                        val pts = parsePathPoints(inside)
+                        if (pts.size < 2) {
+                            return Result.failure(
+                                IllegalArgumentException("PATH inválido: \"$token\" (necesita al menos 2 puntos, ej. PATH(200:700,500:500,800:300))")
+                            )
+                        }
+                        result.add(
+                            LocalRouteStep(
+                                action = "path",
+                                x = pts.first().first,
+                                y = pts.first().second,
+                                x2 = pts.last().first,
+                                y2 = pts.last().second,
+                                pathPoints = formatPathPoints(pts),
+                                durationMs = LocalRouteStep.DEFAULT_PATH_DURATION_MS,
+                                delayMs = 1_200L,
+                                label = "Ruta (${pts.size} puntos)",
+                            )
+                        )
+                    }
+
+                    upper.startsWith("APP") -> {
+                        val pkg = token.substringAfter("(", "").substringBeforeLast(")", "").trim()
+                        if (pkg.isEmpty()) {
+                            return Result.failure(IllegalArgumentException("APP inválida: \"$token\" (ej. APP(com.estudio.juego))"))
+                        }
+                        result.add(
+                            LocalRouteStep(
+                                action = "open_app",
+                                targetPackage = pkg,
+                                delayMs = 2_500L,
+                                label = "Abrir ${pkg.substringAfterLast('.')}",
+                            )
+                        )
+                    }
+
                     upper.startsWith("TAP") -> {
                         val match = Regex("""^TAP\s*\(?\s*(\d+)\s*,\s*(\d+)\s*\)?$""", RegexOption.IGNORE_CASE)
                             .find(token)
@@ -833,7 +953,7 @@ class AdMemoryManager(context: Context) {
                     }
 
                     else -> return Result.failure(
-                        IllegalArgumentException("Paso no reconocido: \"$token\". Usa WAIT, BACK, HOME, RECENT_CLOSE, TAP(x,y) o SWIPE(x1,y1,x2,y2).")
+                        IllegalArgumentException("Paso no reconocido: \"$token\". Usa WAIT, BACK, HOME, RECENT_CLOSE, OCR(\"texto\"), PATH(...), APP(pkg), TAP(x,y) o SWIPE(x1,y1,x2,y2).")
                     )
                 }
             }

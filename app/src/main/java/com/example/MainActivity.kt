@@ -148,6 +148,7 @@ fun AdAgentApp(
                 RouteEditorScreen(
                     game = editingGame,
                     route = activeRoute,
+                    installedApps = uiState.installedApps,
                     loadTemplateBitmap = viewModel::loadTemplateBitmap,
                     onSaveSteps = { steps, adCoords ->
                         viewModel.saveFixedRouteSteps(editingGame, steps, adCoords)
