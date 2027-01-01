@@ -97,7 +97,7 @@ fun MemoryScreen(
                         style = MaterialTheme.typography.headlineSmall,
                     )
                     Text(
-                        text = stringResource(R.string.memory_subtitle),
+                        text = stringResource(R.string.memory_subtitle_count, patterns.size),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -123,7 +123,7 @@ fun MemoryScreen(
             ) {
                 MetricTile(
                     label = stringResource(R.string.metric_patterns),
-                    value = "${patterns.size}/${AdMemoryManager.MAX_PATTERNS}",
+                    value = patterns.size.toString(),
                     accent = MaterialTheme.colorScheme.secondary,
                     modifier = Modifier.weight(1f),
                 )

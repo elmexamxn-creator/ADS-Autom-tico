@@ -181,6 +181,7 @@ class AdAgentAccessibilityService : AccessibilityService() {
         val navigationSteps = ArrayList<String>(16)
         val localNavSteps = ArrayList<LocalRouteStep>(MAX_LOCAL_STEPS)
         val localAdCloseSteps = ArrayList<LocalRouteStep>(MAX_LOCAL_STEPS)
+        var capturedAdButtonTap: LocalRouteStep? = null
         var shopEntryCoords = ""
         var adButtonCoords = ""
 
@@ -192,19 +193,30 @@ class AdAgentAccessibilityService : AccessibilityService() {
         var stallRecoveries = 0
 
         var triedLocalAdReplay = false
-        var awaitingLocalRouteCheck = false
-        var localRouteLoadingChecks = 0
+        var activeLocalAdPatternSig: String? = null
+        var awaitingPreAdCheck = false
+        var awaitingPostAdVerify = false
+        var preAdLoadingChecks = 0
+        var preAdBalanceRetries = 0
+        var nextPhase = GeminiVisionClient.PHASE_EXPLORE
 
-        // --- PILOTO AUTOMÁTICO LOCAL (0 llamadas a Gemini para navegar hasta el anuncio) ---
-        val savedRoute = memoryManager.getLocalRouteSteps(game.packageName)
-        if (savedRoute.isNotEmpty() && currentCoroutineContext().isActive) {
-            CycleStateHolder.appendLog(
-                "[$gameLabel] Piloto automático local: ejecutando ${savedRoute.size} pasos sin Gemini."
-            )
-            onStatusUpdate("$gameLabel ($gameIndex/$totalGames) · Piloto local (${savedRoute.size} pasos)")
-            replayLocalSteps(savedRoute, gameLabel)
-            localNavSteps.addAll(savedRoute.take(MAX_LOCAL_STEPS))
-            awaitingLocalRouteCheck = true
+        // --- PILOTO AUTOMÁTICO LOCAL: ejecutar pasos previos hasta la tienda (0 llamadas a Gemini) ---
+        val navPlan = memoryManager.getLocalNavigationPlan(game.packageName)
+        if (navPlan != null && currentCoroutineContext().isActive) {
+            if (navPlan.preShopSteps.isNotEmpty()) {
+                CycleStateHolder.appendLog(
+                    "[$gameLabel] Piloto automático local: ejecutando ${navPlan.preShopSteps.size} pasos previos hasta la tienda sin Gemini."
+                )
+                onStatusUpdate("$gameLabel ($gameIndex/$totalGames) · Piloto local (${navPlan.preShopSteps.size} pasos)")
+                replayLocalSteps(navPlan.preShopSteps, gameLabel)
+                localNavSteps.addAll(navPlan.preShopSteps.take(MAX_LOCAL_STEPS))
+            }
+            capturedAdButtonTap = navPlan.adButtonTap
+            if (capturedAdButtonTap != null) {
+                adButtonCoords = "(${capturedAdButtonTap.x},${capturedAdButtonTap.y})"
+            }
+            awaitingPreAdCheck = true
+            nextPhase = GeminiVisionClient.PHASE_PRE_AD_CHECK
         }
 
         while (currentCoroutineContext().isActive && !rewardClaimed) {
@@ -256,7 +268,7 @@ class AdAgentAccessibilityService : AccessibilityService() {
                         if (localAdCloseSteps.size < MAX_LOCAL_STEPS) {
                             localAdCloseSteps.add(localStep)
                         }
-                    } else if (!awaitingLocalRouteCheck) {
+                    } else if (!awaitingPreAdCheck && !awaitingPostAdVerify) {
                         if (localNavSteps.size < MAX_LOCAL_STEPS) {
                             localNavSteps.add(localStep)
                         }
@@ -277,10 +289,12 @@ class AdAgentAccessibilityService : AccessibilityService() {
             }
             previousFingerprint = currentFingerprint
 
-            val knownSummary = memoryManager.getCompactSummary()
+            // Contexto enviado a Gemini: solo los 10 patrones más frecuentes para ahorrar tokens
+            val knownSummary = memoryManager.getCompactSummary(AdMemoryManager.MAX_SUMMARY_PATTERNS)
             val gameRouteSummary = memoryManager.getGameRouteSummary(game.packageName)
             val balDisplay = if (latestBalance >= 0) "$latestBalance" else "—"
             onStatusUpdate("$gameLabel ($gameIndex/$totalGames) · Paso $step · Saldo: $balDisplay")
+            val activePhase = nextPhase
 
             when (
                 val result = visionClient.analyzeScreenshot(
@@ -295,6 +309,7 @@ class AdAgentAccessibilityService : AccessibilityService() {
                     gameRouteSummary = gameRouteSummary,
                     initialBalance = initialBalance,
                     sawAd = sawAd,
+                    phase = activePhase,
                 )
             ) {
                 is VisionResult.Error -> {
@@ -315,58 +330,13 @@ class AdAgentAccessibilityService : AccessibilityService() {
 
                     if (decision.currencyBalance >= 0) {
                         latestBalance = decision.currencyBalance
-                        // Guardamos el saldo inicial mientras aún no hemos visto el anuncio
+                        // Registramos saldo inicial mientras no se haya lanzado el anuncio
                         if (!sawAd) {
                             initialBalance = decision.currencyBalance
                         }
                     }
 
                     val inAdNow = decision.screenState == "ad_playing" || decision.screenState == "ad_action_ready"
-
-                    // --- VALIDACIÓN DEL PILOTO AUTOMÁTICO LOCAL ---
-                    if (awaitingLocalRouteCheck) {
-                        when {
-                            inAdNow -> {
-                                awaitingLocalRouteCheck = false
-                                CycleStateHolder.appendLog(
-                                    "[$gameLabel] Ruta local exitosa: anuncio abierto con 0 llamadas de navegación."
-                                )
-                            }
-                            decision.cooldownActive && decision.screenState == "lobby" -> {
-                                awaitingLocalRouteCheck = false
-                                val delaySec = computeCooldownAlarmDelay(decision.cooldownSecondsRemaining)
-                                val logText = if (delaySec != null) {
-                                    "[$gameLabel] Ruta local llegó a enfriamiento (${decision.cooldownSecondsRemaining}s). Programando alarma en ${delaySec}s."
-                                } else {
-                                    "[$gameLabel] Ruta local llegó a enfriamiento activo. Saliendo del juego."
-                                }
-                                CycleStateHolder.appendLog(logText)
-                                bitmap.recycle()
-                                return delaySec
-                            }
-                            decision.screenState == "loading" && localRouteLoadingChecks < MAX_LOCAL_LOADING_CHECKS -> {
-                                localRouteLoadingChecks++
-                                CycleStateHolder.appendLog(
-                                    "[$gameLabel] Pantalla cargando tras ruta local ($localRouteLoadingChecks/$MAX_LOCAL_LOADING_CHECKS). Esperando 3s…"
-                                )
-                                delay(3_000L)
-                                bitmap.recycle()
-                                continue
-                            }
-                            else -> {
-                                awaitingLocalRouteCheck = false
-                                memoryManager.clearLocalRoute(game.packageName)
-                                localNavSteps.clear()
-                                CycleStateHolder.appendLog(
-                                    "[$gameLabel] Ruta local no abrió anuncio (${decision.screenState}). Borrada; volviendo a exploración con Gemini."
-                                )
-                            }
-                        }
-                    }
-
-                    if (inAdNow) {
-                        sawAd = true
-                    }
 
                     val attemptEntry = formatAttemptEntry(decision)
                     recentAttempts.add(attemptEntry)
@@ -387,39 +357,230 @@ class AdAgentAccessibilityService : AccessibilityService() {
                     val balanceSuffix = if (latestBalance >= 0) " • Saldo: $latestBalance" else ""
                     onStatusUpdate("$gameLabel · Paso $step$balanceSuffix → ${decision.action}")
 
-                    // --- EJECUCIÓN LOCAL DE ANUNCIOS CONOCIDOS (success_count >= 2) ---
-                    if (inAdNow && !triedLocalAdReplay) {
-                        val trusted = memoryManager.getTrustedAdPattern(decision.adSignature)
-                        if (trusted != null) {
-                            triedLocalAdReplay = true
-                            CycleStateHolder.appendLog(
-                                "[$gameLabel] Anuncio conocido [${trusted.adSignature}] (ok=${trusted.successCount}): ejecutando ${trusted.localCloseSteps.size} pasos locales."
+                    // --- FASE 2: LECTURA OBLIGATORIA DE SALDO INICIAL JUSTO ANTES DE "VER ANUNCIO" ---
+                    if (awaitingPreAdCheck) {
+                        when {
+                            decision.cooldownActive && decision.screenState == "lobby" -> {
+                                awaitingPreAdCheck = false
+                                val delaySec = computeCooldownAlarmDelay(decision.cooldownSecondsRemaining)
+                                val logText = if (delaySec != null) {
+                                    "[$gameLabel] Enfriamiento activo antes de ver anuncio (${decision.cooldownSecondsRemaining}s). Saliendo y programando alarma en ${delaySec}s."
+                                } else {
+                                    "[$gameLabel] Botón de anuncio ya en enfriamiento. Saliendo del juego."
+                                }
+                                CycleStateHolder.appendLog(logText)
+                                bitmap.recycle()
+                                return delaySec
+                            }
+
+                            decision.screenState == "loading" && preAdLoadingChecks < MAX_LOCAL_LOADING_CHECKS -> {
+                                preAdLoadingChecks++
+                                CycleStateHolder.appendLog(
+                                    "[$gameLabel] Tienda cargando tras pasos previos ($preAdLoadingChecks/$MAX_LOCAL_LOADING_CHECKS). Esperando 3s…"
+                                )
+                                delay(3_000L)
+                                bitmap.recycle()
+                                continue
+                            }
+
+                            decision.screenState == "lobby" -> {
+                                if (initialBalance < 0 && preAdBalanceRetries < 1) {
+                                    preAdBalanceRetries++
+                                    CycleStateHolder.appendLog(
+                                        "[$gameLabel] Saldo inicial no legible todavía. Reintentando lectura en 2s antes de tocar Ver anuncio…"
+                                    )
+                                    delay(2_000L)
+                                    bitmap.recycle()
+                                    continue
+                                }
+
+                                awaitingPreAdCheck = false
+                                val adTap = capturedAdButtonTap
+                                    ?: if (decision.action == "tap") {
+                                        LocalRouteStep(
+                                            action = "tap",
+                                            x = decision.x,
+                                            y = decision.y,
+                                            delayMs = AFTER_AD_TRIGGER_WAIT_MS,
+                                        )
+                                    } else {
+                                        null
+                                    }
+
+                                if (adTap != null) {
+                                    capturedAdButtonTap = adTap
+                                    adButtonCoords = "(${adTap.x},${adTap.y})"
+                                    CycleStateHolder.appendLog(
+                                        "[$gameLabel] Saldo inicial registrado: $initialBalance. Tocando \"Ver anuncio\" en (${adTap.x},${adTap.y})…"
+                                    )
+                                    performNormalizedTap(adTap.x, adTap.y)
+                                    delay(AFTER_AD_TRIGGER_WAIT_MS)
+                                    sawAd = true
+
+                                    // --- FASE 3: EJECUCIÓN 100% LOCAL DEL ANUNCIO CON EL MEJOR PATRÓN ---
+                                    val bestPattern = memoryManager.getBestAdPattern()
+                                    if (bestPattern != null) {
+                                        triedLocalAdReplay = true
+                                        activeLocalAdPatternSig = bestPattern.adSignature
+                                        CycleStateHolder.appendLog(
+                                            "[$gameLabel] Ejecutando anuncio 100% local con patrón [${bestPattern.adSignature}] (ok=${bestPattern.successCount}, ${bestPattern.localCloseSteps.size} pasos)…"
+                                        )
+                                        onStatusUpdate("$gameLabel · Anuncio local [${bestPattern.adSignature}]")
+                                        replayLocalSteps(bestPattern.localCloseSteps, gameLabel)
+                                        // Esperar 3s para que la tienda quede completamente limpia antes de leer finalBalance
+                                        delay(REWARD_MODAL_WAIT_MS)
+                                        awaitingPostAdVerify = true
+                                        nextPhase = GeminiVisionClient.PHASE_POST_AD_VERIFY
+                                        bitmap.recycle()
+                                        continue
+                                    } else {
+                                        CycleStateHolder.appendLog(
+                                            "[$gameLabel] Aún no hay patrones de cierre guardados. Entrando en exploración con Gemini."
+                                        )
+                                        nextPhase = GeminiVisionClient.PHASE_EXPLORE
+                                        bitmap.recycle()
+                                        continue
+                                    }
+                                } else {
+                                    nextPhase = GeminiVisionClient.PHASE_EXPLORE
+                                    CycleStateHolder.appendLog(
+                                        "[$gameLabel] No se encontró toque \"Ver anuncio\" guardado. Continuando con Gemini."
+                                    )
+                                }
+                            }
+
+                            inAdNow -> {
+                                awaitingPreAdCheck = false
+                                nextPhase = GeminiVisionClient.PHASE_EXPLORE
+                                sawAd = true
+                                CycleStateHolder.appendLog(
+                                    "[$gameLabel] Ruta previa entró directamente al anuncio (saldo inicial=$initialBalance). Continuando…"
+                                )
+                            }
+
+                            else -> {
+                                awaitingPreAdCheck = false
+                                nextPhase = GeminiVisionClient.PHASE_EXPLORE
+                                memoryManager.clearLocalRoute(game.packageName)
+                                localNavSteps.clear()
+                                capturedAdButtonTap = null
+                                CycleStateHolder.appendLog(
+                                    "[$gameLabel] Ruta local no llegó a la tienda limpia (${decision.screenState}). Borrada; volviendo a exploración con Gemini."
+                                )
+                            }
+                        }
+                    }
+
+                    // --- FASE 3B: VERIFICACIÓN ESTRICTA DE SALDO FINAL (finalBalance > initialBalance) ---
+                    if (awaitingPostAdVerify) {
+                        awaitingPostAdVerify = false
+                        nextPhase = GeminiVisionClient.PHASE_EXPLORE
+                        val finalBalance = decision.currencyBalance
+                        val strictIncrease = initialBalance >= 0 && finalBalance > initialBalance
+                        val usedSig = activeLocalAdPatternSig
+
+                        if (strictIncrease) {
+                            val delta = finalBalance - initialBalance
+                            if (!usedSig.isNullOrBlank()) {
+                                memoryManager.incrementPatternSuccess(usedSig)
+                            }
+                            memoryManager.recordGameRoute(
+                                packageName = game.packageName,
+                                gameName = gameLabel,
+                                navigationSteps = "",
+                                localRouteSteps = localNavSteps.take(MAX_LOCAL_STEPS),
+                                adButtonTap = capturedAdButtonTap,
+                                shopEntryCoords = shopEntryCoords,
+                                adButtonCoords = adButtonCoords,
                             )
-                            onStatusUpdate("$gameLabel · Cierre local [${trusted.adSignature}]")
-                            replayLocalSteps(trusted.localCloseSteps, gameLabel)
-                            localAdCloseSteps.clear()
-                            localAdCloseSteps.addAll(trusted.localCloseSteps.take(MAX_LOCAL_STEPS))
+                            val delaySec = if (decision.cooldownActive) {
+                                computeCooldownAlarmDelay(decision.cooldownSecondsRemaining)
+                            } else {
+                                null
+                            }
+                            CycleStateHolder.appendLog(
+                                "[$gameLabel] Recompensa confirmada ($initialBalance → $finalBalance, +$delta). Patrón [$usedSig] incrementado."
+                            )
+                            rewardClaimed = true
+                            bitmap.recycle()
+                            return delaySec
+                        }
+
+                        if (decision.screenState == "lobby" && decision.cooldownActive) {
+                            if (initialBalance < 0 && !usedSig.isNullOrBlank()) {
+                                memoryManager.incrementPatternSuccess(usedSig)
+                            }
+                            val delaySec = computeCooldownAlarmDelay(decision.cooldownSecondsRemaining)
+                            CycleStateHolder.appendLog(
+                                "[$gameLabel] Enfriamiento activo confirmado tras anuncio local (${decision.cooldownSecondsRemaining}s). Saliendo…"
+                            )
+                            rewardClaimed = true
+                            bitmap.recycle()
+                            return delaySec
+                        }
+
+                        // No subió el saldo (o sigue atascado en un anuncio nuevo): activar exploración con Gemini
+                        activeLocalAdPatternSig = null
+                        localAdCloseSteps.clear()
+                        if (decision.screenState == "lobby" && !decision.cooldownActive) {
+                            sawAd = false
+                            CycleStateHolder.appendLog(
+                                "[$gameLabel] Saldo igual ($initialBalance → $finalBalance) y cooldown=false. Activando exploración con Gemini para reintentar…"
+                            )
+                        } else {
+                            sawAd = true
+                            CycleStateHolder.appendLog(
+                                "[$gameLabel] Sigue en anuncio/modal (${decision.screenState}) tras secuencia local. Activando exploración con Gemini para aprenderlo…"
+                            )
+                        }
+                    }
+
+                    // Al entrar por primera vez a un anuncio en modo exploración, separar el toque "Ver anuncio"
+                    // de los pasos previos para que el próximo ciclo lea initialBalance justo antes de tocarlo.
+                    if (inAdNow && !sawAd) {
+                        sawAd = true
+                        if (capturedAdButtonTap == null && localNavSteps.isNotEmpty() && localNavSteps.last().action == "tap") {
+                            val popped = localNavSteps.removeAt(localNavSteps.lastIndex)
+                            capturedAdButtonTap = popped
+                            adButtonCoords = "(${popped.x},${popped.y})"
+                        }
+                    } else if (inAdNow) {
+                        sawAd = true
+                    }
+
+                    // Si en modo exploración entramos a un anuncio y aún no intentamos resolución local, probar el mejor patrón
+                    if (inAdNow && !triedLocalAdReplay) {
+                        val candidate = memoryManager.getTrustedAdPattern(decision.adSignature)
+                            ?: memoryManager.getBestAdPattern()
+                        if (candidate != null) {
+                            triedLocalAdReplay = true
+                            activeLocalAdPatternSig = candidate.adSignature
+                            CycleStateHolder.appendLog(
+                                "[$gameLabel] Anuncio detectado. Probando cierre local con [${candidate.adSignature}] (ok=${candidate.successCount}, ${candidate.localCloseSteps.size} pasos)…"
+                            )
+                            onStatusUpdate("$gameLabel · Cierre local [${candidate.adSignature}]")
+                            replayLocalSteps(candidate.localCloseSteps, gameLabel)
+                            delay(REWARD_MODAL_WAIT_MS)
+                            awaitingPostAdVerify = true
+                            nextPhase = GeminiVisionClient.PHASE_POST_AD_VERIFY
                             bitmap.recycle()
                             continue
                         }
                     }
 
-                    // --- VERIFICACIÓN SOBRE LA TIENDA LIMPIA (No salir sobre modal oscuro de "10 zafiros") ---
+                    // --- VERIFICACIÓN ESTRICTA SOBRE LA TIENDA LIMPIA (finalBalance > initialBalance) ---
                     val balanceIncreased = initialBalance >= 0 && decision.currencyBalance > initialBalance
                     val isCleanShop = sawAd && decision.screenState == "lobby"
 
-                    if (isCleanShop && (balanceIncreased || decision.cooldownActive)) {
-                        val reasonTag = if (balanceIncreased) {
-                            "Saldo aumentó: $initialBalance → ${decision.currencyBalance}"
-                        } else {
-                            "Enfriamiento activo detectado"
-                        }
+                    if (isCleanShop && balanceIncreased) {
                         val delaySec = if (decision.cooldownActive) {
                             computeCooldownAlarmDelay(decision.cooldownSecondsRemaining)
                         } else {
                             null
                         }
-                        CycleStateHolder.appendLog("[$gameLabel] Tienda limpia verificada ($reasonTag). Guardando éxito…")
+                        CycleStateHolder.appendLog(
+                            "[$gameLabel] Tienda limpia verificada: $initialBalance → ${decision.currencyBalance} (+${decision.currencyBalance - initialBalance}). Guardando nuevo patrón…"
+                        )
                         saveConfirmedSuccess(
                             game = game,
                             gameLabel = gameLabel,
@@ -427,6 +588,7 @@ class AdAgentAccessibilityService : AccessibilityService() {
                             successfulSteps = successfulSteps,
                             navigationSteps = navigationSteps,
                             localRouteSteps = localNavSteps,
+                            adButtonTap = capturedAdButtonTap,
                             localCloseSteps = localAdCloseSteps,
                             shopEntryCoords = shopEntryCoords,
                             adButtonCoords = adButtonCoords,
@@ -436,21 +598,40 @@ class AdAgentAccessibilityService : AccessibilityService() {
                         return delaySec
                     }
 
-                    // Si el modelo dijo reward_confirmed pero aún vemos un saldo igual o sin cooldown,
-                    // NO salir todavía: verificar primero una captura limpia de la tienda.
+                    if (isCleanShop && decision.cooldownActive && initialBalance < 0) {
+                        val delaySec = computeCooldownAlarmDelay(decision.cooldownSecondsRemaining)
+                        CycleStateHolder.appendLog(
+                            "[$gameLabel] Tienda limpia con enfriamiento activo confirmado. Guardando patrón…"
+                        )
+                        saveConfirmedSuccess(
+                            game = game,
+                            gameLabel = gameLabel,
+                            signature = lastSignature,
+                            successfulSteps = successfulSteps,
+                            navigationSteps = navigationSteps,
+                            localRouteSteps = localNavSteps,
+                            adButtonTap = capturedAdButtonTap,
+                            localCloseSteps = localAdCloseSteps,
+                            shopEntryCoords = shopEntryCoords,
+                            adButtonCoords = adButtonCoords,
+                        )
+                        rewardClaimed = true
+                        bitmap.recycle()
+                        return delaySec
+                    }
+
+                    // Si el modelo dijo reward_confirmed pero aún no aumenta el saldo sobre la tienda limpia,
+                    // NO salir todavía: cerrar modal oscuro y tomar nueva captura limpia en 3s.
                     if (decision.screenState == "reward_confirmed" && sawAd) {
-                        if (balanceIncreased || decision.cooldownActive) {
-                            val reasonTag = if (balanceIncreased) {
-                                "Saldo aumentó: $initialBalance → ${decision.currencyBalance}"
-                            } else {
-                                "Enfriamiento activo confirmado"
-                            }
+                        if (balanceIncreased) {
                             val delaySec = if (decision.cooldownActive) {
                                 computeCooldownAlarmDelay(decision.cooldownSecondsRemaining)
                             } else {
                                 null
                             }
-                            CycleStateHolder.appendLog("[$gameLabel] Recompensa verificada ($reasonTag). Guardando éxito…")
+                            CycleStateHolder.appendLog(
+                                "[$gameLabel] Recompensa confirmada ($initialBalance → ${decision.currencyBalance}). Guardando patrón…"
+                            )
                             saveConfirmedSuccess(
                                 game = game,
                                 gameLabel = gameLabel,
@@ -458,6 +639,7 @@ class AdAgentAccessibilityService : AccessibilityService() {
                                 successfulSteps = successfulSteps,
                                 navigationSteps = navigationSteps,
                                 localRouteSteps = localNavSteps,
+                                adButtonTap = capturedAdButtonTap,
                                 localCloseSteps = localAdCloseSteps,
                                 shopEntryCoords = shopEntryCoords,
                                 adButtonCoords = adButtonCoords,
@@ -467,7 +649,7 @@ class AdAgentAccessibilityService : AccessibilityService() {
                             return delaySec
                         } else {
                             CycleStateHolder.appendLog(
-                                "[$gameLabel] Modal o confirmación sin tienda limpia verificada. Tocando (500,500) y esperando 3s…"
+                                "[$gameLabel] Modal o confirmación sin subida verificada ($initialBalance → ${decision.currencyBalance}). Tocando (500,500) y esperando 3s…"
                             )
                             performNormalizedTap(500, 500)
                             if (localAdCloseSteps.size < MAX_LOCAL_STEPS) {
@@ -490,7 +672,7 @@ class AdAgentAccessibilityService : AccessibilityService() {
                             "[$gameLabel] Tienda limpia: el anuncio no acreditó (saldo sigue en $initialBalance y sin cooldown). Reintentando…"
                         )
                         sawAd = false
-                        triedLocalAdReplay = false
+                        activeLocalAdPatternSig = null
                         localAdCloseSteps.clear()
                     }
 
@@ -603,6 +785,7 @@ class AdAgentAccessibilityService : AccessibilityService() {
         successfulSteps: List<String>,
         navigationSteps: List<String>,
         localRouteSteps: List<LocalRouteStep>,
+        adButtonTap: LocalRouteStep?,
         localCloseSteps: List<LocalRouteStep>,
         shopEntryCoords: String,
         adButtonCoords: String,
@@ -620,11 +803,12 @@ class AdAgentAccessibilityService : AccessibilityService() {
             gameName = gameLabel,
             navigationSteps = navStepsText,
             localRouteSteps = localRouteSteps.take(MAX_LOCAL_STEPS),
+            adButtonTap = adButtonTap,
             shopEntryCoords = shopEntryCoords,
             adButtonCoords = adButtonCoords,
         )
         CycleStateHolder.appendLog(
-            "Éxito guardado en ads_memory.json: [$gameLabel / $signature] (ruta=${localRouteSteps.size}, cierre=${localCloseSteps.size})."
+            "Éxito guardado en ads_memory.json: [$gameLabel / $signature] (pasos_previos=${localRouteSteps.size}, cierre=${localCloseSteps.size})."
         )
     }
 
@@ -936,6 +1120,7 @@ class AdAgentAccessibilityService : AccessibilityService() {
         private const val SWIPE_DURATION_MS = 400L
         private const val SCREENSHOT_TIMEOUT_MS = 8_000L
         private const val INITIAL_LAUNCH_WAIT_MS = 4_500L
+        private const val AFTER_AD_TRIGGER_WAIT_MS = 3_500L
         private const val AFTER_TAP_WAIT_MS = 3_200L
         private const val AFTER_SWIPE_WAIT_MS = 2_000L
         private const val REWARD_MODAL_WAIT_MS = 3_000L

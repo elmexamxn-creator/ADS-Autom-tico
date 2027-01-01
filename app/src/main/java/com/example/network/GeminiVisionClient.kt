@@ -57,6 +57,7 @@ class GeminiVisionClient(
         gameRouteSummary: String = "",
         initialBalance: Int = -1,
         sawAd: Boolean = false,
+        phase: String = PHASE_EXPLORE,
     ): VisionResult = withContext(Dispatchers.IO) {
         val cleanKey = apiKey.trim()
         if (cleanKey.isEmpty()) {
@@ -74,6 +75,7 @@ class GeminiVisionClient(
             gameRouteSummary = gameRouteSummary,
             initialBalance = initialBalance,
             sawAd = sawAd,
+            phase = phase,
         )
         val endpoint = "$BASE_URL_PREFIX$cleanModel:generateContent?key=$cleanKey"
 
@@ -141,6 +143,7 @@ class GeminiVisionClient(
         gameRouteSummary: String,
         initialBalance: Int,
         sawAd: Boolean,
+        phase: String,
     ): String {
         val attemptsBlock = if (recentAttempts.isEmpty()) {
             "Ninguno en este ciclo."
@@ -162,8 +165,21 @@ class GeminiVisionClient(
 
         val balanceContext = if (initialBalance >= 0) "$initialBalance" else "aún no registrado"
 
+        val phaseDirective = when (phase) {
+            PHASE_PRE_AD_CHECK -> """
+                FASE ACTUAL: VERIFICACIÓN OBLIGATORIA ANTES DE VER ANUNCIO.
+                El agente navegó localmente hasta la tienda. Lee con máxima precisión el saldo numérico exacto (currency_balance = initialBalance) y verifica si el botón de anuncio está en enfriamiento (cooldown_active y cooldown_seconds_remaining exacto en segundos). Si la tienda está limpia y el botón "Ver anuncio" está disponible, devuelve "screen_state": "lobby", "action": "tap" apuntando al botón "Ver anuncio".
+            """.trimIndent()
+            PHASE_POST_AD_VERIFY -> """
+                FASE ACTUAL: VERIFICACIÓN FINAL TRAS EJECUCIÓN LOCAL DEL ANUNCIO (3s de espera).
+                Lee con máxima precisión el saldo numérico final (currency_balance = finalBalance) y compáralo con el saldo inicial ($balanceContext). Si todavía ves un anuncio abierto o un modal oscuro de premio sin cerrar, reporta "ad_playing" o "ad_action_ready" y la acción exacta para cerrarlo. Solo reporta "lobby" o "reward_confirmed" cuando la tienda esté completamente limpia e iluminada.
+            """.trimIndent()
+            else -> "FASE ACTUAL: EXPLORACIÓN / NAVEGACIÓN GUIADA."
+        }
+
         return """
 Eres un analizador visual experto en juegos móviles y anuncios recompensados.
+$phaseDirective
 Juego actual: ${gameName.ifBlank { "desconocido" }}
 Saldo inicial registrado antes del anuncio: $balanceContext
 ¿Ya se mostró anuncio en este intento?: $sawAd
@@ -201,7 +217,7 @@ Contexto actual: $currentState
 Últimos 3 intentos (memoria de corto plazo):
 $attemptsBlock
 
-Recetas guardadas en memoria episódica (ads_memory.json):
+Recetas top 10 más frecuentes en memoria episódica (ads_memory.json):
 $knownPatternsSummary
         """.trimIndent()
     }
@@ -359,6 +375,9 @@ $knownPatternsSummary
 
     companion object {
         const val DEFAULT_MODEL = "gemini-3.5-flash-lite"
+        const val PHASE_EXPLORE = "explore"
+        const val PHASE_PRE_AD_CHECK = "pre_ad_check"
+        const val PHASE_POST_AD_VERIFY = "post_ad_verify"
         val SUPPORTED_MODELS = listOf(
             "gemini-3.5-flash-lite",
             "gemini-3.5-flash",

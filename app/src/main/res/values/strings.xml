@@ -111,7 +111,8 @@
 
     <!-- Memory Screen -->
     <string name="memory_title">Memoria episódica</string>
-    <string name="memory_subtitle">ads_memory.json · Máximo 25 patrones únicos</string>
+    <string name="memory_subtitle">ads_memory.json · Memoria ilimitada</string>
+    <string name="memory_subtitle_count">ads_memory.json · Patrones aprendidos: %1$d (ilimitado)</string>
     <string name="metric_patterns">Patrones</string>
     <string name="metric_successes">Éxitos</string>
     <string name="metric_traps">Trampas</string>
