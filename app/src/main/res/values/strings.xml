@@ -1,0 +1,132 @@
+<resources>
+    <string name="app_name">AdAgent</string>
+    <string name="accessibility_service_desc">Toma capturas de pantalla en vivo, analiza anuncios con Gemini Vision y ejecuta gestos de toque y retroceso de forma autónoma.</string>
+
+    <!-- Navigation -->
+    <string name="nav_control">Control</string>
+    <string name="nav_vision">En vivo</string>
+    <string name="nav_memory">Memoria</string>
+
+    <!-- Header & Status -->
+    <string name="hero_subtitle">Automatización autónoma horaria con visión IA y memoria local</string>
+    <string name="status_active">Ciclo activo</string>
+    <string name="status_idle">En espera</string>
+    <string name="status_running">Ejecutando</string>
+    <string name="next_alarm_label">Próxima alarma</string>
+    <string name="no_alarm_scheduled">Sin programar</string>
+    <string name="cycles_completed_label">Ciclos</string>
+    <string name="patterns_label">Patrones</string>
+
+    <!-- Config & API Key -->
+    <string name="config_title">Configuración IA</string>
+    <string name="api_key_label">Gemini API Key</string>
+    <string name="api_key_hint">Pega tu clave de AI Studio</string>
+    <string name="api_key_helper">Se guarda localmente en SharedPreferences para uso personal (sideloading).</string>
+    <string name="save_api_key">Guardar API Key</string>
+    <string name="config_saved">Configuración guardada</string>
+
+    <!-- Dynamic Games List -->
+    <string name="games_title">Juegos configurados</string>
+    <string name="games_count_format">%1$d activos de %2$d</string>
+    <string name="btn_add_game">+ Agregar juego</string>
+    <string name="games_empty_title">Sin juegos agregados</string>
+    <string name="games_empty_body">Agrega uno o más juegos desde tus apps instaladas o escribiendo su Package Name manualmente.</string>
+    <string name="launch_game">Abrir</string>
+    <string name="cd_delete_game">Eliminar juego</string>
+    <string name="cd_launch_game">Abrir juego</string>
+    <string name="cd_toggle_game">Activar o desactivar juego</string>
+    <string name="app_not_installed">No se encontró una app lanzable para este paquete</string>
+    <string name="game_added_msg">Juego agregado a la lista</string>
+    <string name="game_duplicate_msg">Ese paquete ya está en la lista</string>
+    <string name="game_removed_msg">Juego eliminado de la lista</string>
+
+    <!-- App Picker Dialog -->
+    <string name="app_picker_title">Agregar juego</string>
+    <string name="app_picker_tab_installed">Instaladas</string>
+    <string name="app_picker_tab_manual">Manual</string>
+    <string name="app_picker_empty">No se encontraron aplicaciones</string>
+    <string name="app_picker_search">Buscar app o paquete…</string>
+    <string name="manual_pkg_label">Package Name</string>
+    <string name="manual_pkg_hint">com.estudio.juego</string>
+    <string name="manual_name_label">Nombre (opcional)</string>
+    <string name="manual_name_hint">Mi Juego</string>
+    <string name="btn_add_manual">Agregar</string>
+    <string name="error_empty_package">Introduce un Package Name válido.</string>
+
+    <!-- System Permissions -->
+    <string name="permissions_title">Permisos y sistema</string>
+    <string name="accessibility_title">Servicio de Accesibilidad</string>
+    <string name="accessibility_active">Activo</string>
+    <string name="accessibility_pending">Pendiente</string>
+    <string name="exact_alarm_title">Alarma exacta</string>
+    <string name="exact_alarm_granted">Concedida</string>
+    <string name="exact_alarm_pending">Pendiente</string>
+    <string name="battery_title">Batería</string>
+    <string name="battery_desc">Ignorar optimización</string>
+    <string name="battery_unrestricted">Sin restricciones</string>
+    <string name="notifications_title">Notificaciones</string>
+    <string name="notifications_granted">Activas</string>
+    <string name="notifications_pending">Permitir</string>
+
+    <!-- Cycle Actions -->
+    <string name="actions_title">Control autónomo</string>
+    <string name="btn_enable_cycle">Activar Ciclo cada 1h</string>
+    <string name="btn_stop_cycle">Detener Ciclo</string>
+    <string name="btn_test_cycle">Probar 1 Ciclo Ahora</string>
+    <string name="cycle_enabled_msg">Alarma horaria programada cada 60 min</string>
+    <string name="cycle_enabled_inexact_msg">Alarma programada (activa Alarma exacta para precisión)</string>
+    <string name="cycle_stopped_msg">Ciclo detenido y alarma cancelada</string>
+    <string name="cycle_started_msg">Iniciando ciclo autónomo en primer plano…</string>
+    <string name="error_no_accessibility">Activa el Servicio de Accesibilidad de AdAgent antes de ejecutar un ciclo.</string>
+    <string name="error_no_enabled_games">Activa o agrega al menos un juego en la lista.</string>
+    <string name="live_log_title">Registro en tiempo real</string>
+    <string name="live_log_empty">Aún no hay eventos en esta sesión.</string>
+
+    <!-- Live Vision Monitor Screen -->
+    <string name="vision_title">Monitor autónomo en vivo</string>
+    <string name="vision_subtitle">Capturas tomadas en tiempo real por AccessibilityService y analizadas con gemini-2.5-flash-lite</string>
+    <string name="vision_empty_title">Esperando captura en vivo</string>
+    <string name="vision_empty_body">Cuando se ejecute un ciclo autónomo, aquí verás la última captura tomada en vivo, la mira de coordenadas (x, y) y la decisión JSON de Gemini.</string>
+    <string name="btn_open_accessibility">Activar Accesibilidad</string>
+    <string name="short_term_memory_title">Memoria de corto plazo (últimos 3 intentos)</string>
+    <string name="short_term_empty">Sin intentos previos en este ciclo</string>
+    <string name="vision_result_title">Última decisión JSON de Gemini</string>
+    <string name="compressed_info">Comprimida: %1$d KB</string>
+    <string name="analysis_coords">Coordenadas: (%1$d, %2$d) / 1000</string>
+    <string name="cd_screenshot_preview">Última captura en vivo con marcador de toque</string>
+    <string name="cd_toggle_api_key">Mostrar u ocultar API Key</string>
+    <string name="live_service_on">Servicio conectado</string>
+    <string name="live_service_off">Servicio desconectado</string>
+    <string name="live_step_format">Paso %1$d / %2$d</string>
+
+    <!-- Memory Screen -->
+    <string name="memory_title">Memoria episódica</string>
+    <string name="memory_subtitle">ads_memory.json · Máximo 25 patrones únicos</string>
+    <string name="metric_patterns">Patrones</string>
+    <string name="metric_successes">Éxitos</string>
+    <string name="metric_traps">Trampas</string>
+    <string name="btn_clear_memory">Borrar Memoria</string>
+    <string name="confirm_clear_title">¿Borrar ads_memory.json?</string>
+    <string name="confirm_clear_body">Se eliminarán todos los patrones aprendidos, pasos exitosos y trampas registradas.</string>
+    <string name="confirm_clear_action">Borrar todo</string>
+    <string name="cancel">Cancelar</string>
+    <string name="close">Cerrar</string>
+    <string name="memory_cleared_msg">Memoria borrada correctamente</string>
+    <string name="memory_empty_title">Memoria vacía</string>
+    <string name="memory_empty_body">Durante los ciclos autónomos, AdAgent aprenderá aquí los pasos exitosos y trampas detectadas de cada red publicitaria.</string>
+    <string name="raw_json_title">Contenido de ads_memory.json</string>
+    <string name="steps_label">Pasos exitosos</string>
+    <string name="traps_label">Trampas a evitar</string>
+    <string name="no_traps_yet">Sin trampas registradas</string>
+    <string name="no_steps_yet">Sin secuencia registrada aún</string>
+    <string name="cd_delete_pattern">Eliminar patrón</string>
+    <string name="cd_copy_json">Copiar JSON</string>
+    <string name="json_copied_msg">JSON copiado al portapapeles</string>
+
+    <!-- Notifications -->
+    <string name="notif_channel_name">Ciclos de AdAgent</string>
+    <string name="notif_channel_desc">Progreso en tiempo real de ciclos autónomos horarios</string>
+    <string name="notif_title_running">AdAgent · Ciclo autónomo</string>
+    <string name="notif_title_ready">AdAgent · Ciclo completado</string>
+    <string name="notif_action_stop">Detener</string>
+</resources>

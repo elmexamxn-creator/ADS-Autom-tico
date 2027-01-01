@@ -1,0 +1,6 @@
+{
+  "name": "AdAgent",
+  "description": "Asistente de ciclos horarios y análisis visual de capturas con memoria episódica local (ads_memory.json) y Gemini Vision.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,126 @@
+package com.example.service
+
+import android.graphics.Bitmap
+import com.example.network.VisionDecision
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+data class CycleLogEntry(
+    val timestamp: String,
+    val message: String,
+)
+
+data class CycleSnapshot(
+    val isRunning: Boolean = false,
+    val isAccessibilityConnected: Boolean = false,
+    val currentStatus: String = "En espera",
+    val currentGameLabel: String = "",
+    val activeGameIndex: Int = 0,
+    val totalEnabledGames: Int = 0,
+    val stepIndex: Int = 0,
+    val maxSteps: Int = 18,
+    val latestDecision: VisionDecision? = null,
+    val latestScreenshot: Bitmap? = null,
+    val recentAttempts: List<String> = emptyList(),
+    val logs: List<CycleLogEntry> = emptyList(),
+)
+
+object CycleStateHolder {
+
+    private val _state = MutableStateFlow(CycleSnapshot())
+    val state: StateFlow<CycleSnapshot> = _state.asStateFlow()
+
+    private val timeFormat = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
+
+    fun setAccessibilityConnected(connected: Boolean) {
+        _state.update { it.copy(isAccessibilityConnected = connected) }
+    }
+
+    fun startCycle(status: String, totalGames: Int) {
+        _state.update { current ->
+            CycleSnapshot(
+                isRunning = true,
+                isAccessibilityConnected = current.isAccessibilityConnected,
+                currentStatus = status,
+                activeGameIndex = 0,
+                totalEnabledGames = totalGames,
+                stepIndex = 0,
+                maxSteps = MAX_STEPS_PER_GAME,
+                latestDecision = null,
+                latestScreenshot = current.latestScreenshot,
+                recentAttempts = emptyList(),
+                logs = listOf(CycleLogEntry(timeFormat.format(Date()), status)),
+            )
+        }
+    }
+
+    fun updateProgress(
+        status: String,
+        gameLabel: String = "",
+        gameIndex: Int = -1,
+        step: Int = -1,
+    ) {
+        _state.update { current ->
+            val updatedLogs = (current.logs + CycleLogEntry(timeFormat.format(Date()), status))
+                .takeLast(MAX_LOG_ENTRIES)
+            current.copy(
+                currentStatus = status,
+                currentGameLabel = gameLabel.ifBlank { current.currentGameLabel },
+                activeGameIndex = if (gameIndex >= 0) gameIndex else current.activeGameIndex,
+                stepIndex = if (step >= 0) step else current.stepIndex,
+                logs = updatedLogs,
+            )
+        }
+    }
+
+    fun updateLiveVision(
+        screenshot: Bitmap,
+        decision: VisionDecision,
+        recentAttempts: List<String>,
+        step: Int,
+        gameLabel: String,
+    ) {
+        _state.update { current ->
+            val msg = "[$gameLabel #$step] ${decision.screenState} -> ${decision.action}(${decision.x},${decision.y}) · ${decision.adSignature}"
+            val updatedLogs = (current.logs + CycleLogEntry(timeFormat.format(Date()), msg))
+                .takeLast(MAX_LOG_ENTRIES)
+            current.copy(
+                currentStatus = decision.reason.ifBlank { msg },
+                currentGameLabel = gameLabel,
+                stepIndex = step,
+                latestScreenshot = screenshot,
+                latestDecision = decision,
+                recentAttempts = recentAttempts.takeLast(3),
+                logs = updatedLogs,
+            )
+        }
+    }
+
+    fun finishCycle(summary: String) {
+        _state.update { current ->
+            val updatedLogs = (current.logs + CycleLogEntry(timeFormat.format(Date()), summary))
+                .takeLast(MAX_LOG_ENTRIES)
+            current.copy(
+                isRunning = false,
+                currentStatus = summary,
+                logs = updatedLogs,
+            )
+        }
+    }
+
+    fun appendLog(message: String) {
+        _state.update { current ->
+            val updatedLogs = (current.logs + CycleLogEntry(timeFormat.format(Date()), message))
+                .takeLast(MAX_LOG_ENTRIES)
+            current.copy(logs = updatedLogs)
+        }
+    }
+
+    const val MAX_STEPS_PER_GAME = 18
+    private const val MAX_LOG_ENTRIES = 40
+}
