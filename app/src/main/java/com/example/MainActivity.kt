@@ -146,6 +146,7 @@ fun AdAgentApp(
                             state = uiState,
                             cycleState = cycleState,
                             onApiKeyChanged = viewModel::onApiKeyChanged,
+                            onModelSelected = viewModel::onModelSelected,
                             onSaveApiKey = viewModel::saveApiKey,
                             onOpenAddGameDialog = { showAddGameDialog = true },
                             onToggleGame = viewModel::toggleGame,
@@ -169,6 +170,7 @@ fun AdAgentApp(
                         AdAgentTab.VISION -> VisionScreen(
                             cycleState = cycleState,
                             accessibilityEnabled = uiState.accessibilityEnabled,
+                            modelName = uiState.selectedModel,
                             onOpenAccessibilitySettings = viewModel::openAccessibilitySettings,
                             onRunCycleNow = viewModel::runSingleCycleNow,
                             onStopCycle = viewModel::stopHourlyCycle,

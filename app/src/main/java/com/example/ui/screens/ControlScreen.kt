@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.filled.PlayArrow
@@ -33,7 +34,10 @@ import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.outlined.AccessibilityNew
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Alarm
+import androidx.compose.material.icons.outlined.ArrowDropDown
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.BatteryChargingFull
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Notifications
@@ -45,6 +49,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -78,6 +84,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.GameTarget
+import com.example.network.GeminiVisionClient
 import com.example.service.CycleSnapshot
 import com.example.ui.AdAgentUiState
 import com.example.ui.theme.JetBrainsMonoFontFamily
@@ -90,6 +97,7 @@ fun ControlScreen(
     state: AdAgentUiState,
     cycleState: CycleSnapshot,
     onApiKeyChanged: (String) -> Unit,
+    onModelSelected: (String) -> Unit,
     onSaveApiKey: () -> Unit,
     onOpenAddGameDialog: () -> Unit,
     onToggleGame: (GameTarget, Boolean) -> Unit,
@@ -153,9 +161,11 @@ fun ControlScreen(
 
             ApiKeyConfigCard(
                 apiKey = state.apiKeyInput,
+                selectedModel = state.selectedModel,
                 apiKeyVisible = apiKeyVisible,
                 onToggleApiKey = { apiKeyVisible = !apiKeyVisible },
                 onApiKeyChanged = onApiKeyChanged,
+                onModelSelected = onModelSelected,
                 onSaveApiKey = onSaveApiKey,
             )
 
@@ -733,11 +743,15 @@ private fun GameRowItem(
 @Composable
 private fun ApiKeyConfigCard(
     apiKey: String,
+    selectedModel: String,
     apiKeyVisible: Boolean,
     onToggleApiKey: () -> Unit,
     onApiKeyChanged: (String) -> Unit,
+    onModelSelected: (String) -> Unit,
     onSaveApiKey: () -> Unit,
 ) {
+    var modelMenuExpanded by remember { mutableStateOf(false) }
+
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         shape = RoundedCornerShape(20.dp),
@@ -753,6 +767,75 @@ private fun ApiKeyConfigCard(
                 text = stringResource(R.string.config_title),
                 style = MaterialTheme.typography.titleMedium,
             )
+
+            Box(modifier = Modifier.fillMaxWidth()) {
+                OutlinedTextField(
+                    value = selectedModel,
+                    onValueChange = {},
+                    readOnly = true,
+                    singleLine = true,
+                    label = { Text(stringResource(R.string.model_label)) },
+                    supportingText = { Text(stringResource(R.string.model_helper)) },
+                    leadingIcon = { Icon(Icons.Outlined.AutoAwesome, contentDescription = null) },
+                    trailingIcon = {
+                        Icon(
+                            imageVector = Icons.Outlined.ArrowDropDown,
+                            contentDescription = null,
+                        )
+                    },
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(
+                        fontFamily = JetBrainsMonoFontFamily
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("model_dropdown"),
+                )
+                // Overlay transparent clickable target covering the full text field
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .padding(bottom = 20.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { modelMenuExpanded = true }
+                )
+                DropdownMenu(
+                    expanded = modelMenuExpanded,
+                    onDismissRequest = { modelMenuExpanded = false },
+                ) {
+                    GeminiVisionClient.SUPPORTED_MODELS.forEach { model ->
+                        val isSelected = model == selectedModel
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = model,
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        fontFamily = JetBrainsMonoFontFamily
+                                    ),
+                                    color = if (isSelected) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    },
+                                )
+                            },
+                            trailingIcon = if (isSelected) {
+                                {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Check,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
+                            } else null,
+                            onClick = {
+                                modelMenuExpanded = false
+                                onModelSelected(model)
+                            },
+                            modifier = Modifier.testTag("model_option_$model"),
+                        )
+                    }
+                }
+            }
 
             OutlinedTextField(
                 value = apiKey,

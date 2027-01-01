@@ -44,6 +44,7 @@ data class LaunchableApp(
 data class AdAgentUiState(
     val selectedTab: AdAgentTab = AdAgentTab.CONTROL,
     val apiKeyInput: String = "",
+    val selectedModel: String = PreferencesManager.DEFAULT_MODEL_NAME,
     val config: AgentConfig = AgentConfig(),
     val patterns: List<AdPattern> = emptyList(),
     val rawMemoryJson: String = "{}",
@@ -80,6 +81,18 @@ class AdAgentViewModel(application: Application) : AndroidViewModel(application)
         _uiState.update { it.copy(apiKeyInput = value) }
     }
 
+    fun onModelSelected(modelName: String) {
+        prefsManager.saveModelName(modelName)
+        val cfg = prefsManager.loadConfig()
+        _uiState.update {
+            it.copy(
+                selectedModel = cfg.modelName,
+                config = cfg,
+                snackbarMessage = "Modelo actualizado: ${cfg.modelName}",
+            )
+        }
+    }
+
     fun clearSnackbar() {
         _uiState.update { it.copy(snackbarMessage = null) }
     }
@@ -94,6 +107,7 @@ class AdAgentViewModel(application: Application) : AndroidViewModel(application)
             current.copy(
                 config = cfg,
                 apiKeyInput = current.apiKeyInput.ifEmpty { cfg.apiKey },
+                selectedModel = cfg.modelName,
             )
         }
         refreshPermissions()
@@ -124,6 +138,7 @@ class AdAgentViewModel(application: Application) : AndroidViewModel(application)
 
     fun saveApiKey() {
         prefsManager.saveApiKey(_uiState.value.apiKeyInput)
+        prefsManager.saveModelName(_uiState.value.selectedModel)
         _uiState.update {
             it.copy(
                 config = prefsManager.loadConfig(),

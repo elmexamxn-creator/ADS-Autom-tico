@@ -19,6 +19,8 @@
 
     <!-- Config & API Key -->
     <string name="config_title">Configuración IA</string>
+    <string name="model_label">Modelo Gemini</string>
+    <string name="model_helper">Puedes cambiar el modelo en cualquier momento sin recompilar.</string>
     <string name="api_key_label">Gemini API Key</string>
     <string name="api_key_hint">Pega tu clave de AI Studio</string>
     <string name="api_key_helper">Se guarda localmente en SharedPreferences para uso personal (sideloading).</string>
@@ -84,7 +86,7 @@
 
     <!-- Live Vision Monitor Screen -->
     <string name="vision_title">Monitor autónomo en vivo</string>
-    <string name="vision_subtitle">Capturas tomadas en tiempo real por AccessibilityService y analizadas con gemini-2.5-flash-lite</string>
+    <string name="vision_subtitle">Capturas tomadas en tiempo real por AccessibilityService y analizadas con %1$s</string>
     <string name="vision_empty_title">Esperando captura en vivo</string>
     <string name="vision_empty_body">Cuando se ejecute un ciclo autónomo, aquí verás la última captura tomada en vivo, la mira de coordenadas (x, y) y la decisión JSON de Gemini.</string>
     <string name="btn_open_accessibility">Activar Accesibilidad</string>

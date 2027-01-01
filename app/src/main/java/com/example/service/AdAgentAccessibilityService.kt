@@ -69,6 +69,7 @@ class AdAgentAccessibilityService : AccessibilityService() {
     suspend fun runAutonomousCycle(
         games: List<GameTarget>,
         apiKey: String,
+        modelName: String,
         onStatusUpdate: (notificationText: String) -> Unit,
     ): Int {
         var processedGames = 0
@@ -107,6 +108,7 @@ class AdAgentAccessibilityService : AccessibilityService() {
                 gameIndex = gamePosition,
                 totalGames = games.size,
                 apiKey = apiKey,
+                modelName = modelName,
                 onStatusUpdate = onStatusUpdate,
             )
 
@@ -128,6 +130,7 @@ class AdAgentAccessibilityService : AccessibilityService() {
         gameIndex: Int,
         totalGames: Int,
         apiKey: String,
+        modelName: String,
         onStatusUpdate: (String) -> Unit,
     ) {
         var currentState = "loading"
@@ -185,6 +188,7 @@ class AdAgentAccessibilityService : AccessibilityService() {
                     currentState = currentState,
                     recentAttempts = recentAttempts,
                     knownPatternsSummary = knownSummary,
+                    modelName = modelName,
                 )
             ) {
                 is VisionResult.Error -> {

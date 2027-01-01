@@ -46,15 +46,17 @@ class GeminiVisionClient(
         currentState: String,
         recentAttempts: List<String>,
         knownPatternsSummary: String,
+        modelName: String = DEFAULT_MODEL,
     ): VisionResult = withContext(Dispatchers.IO) {
         val cleanKey = apiKey.trim()
         if (cleanKey.isEmpty()) {
             return@withContext VisionResult.Error("Falta la Gemini API Key.")
         }
 
+        val cleanModel = modelName.trim().ifEmpty { DEFAULT_MODEL }
         val compressed = compressBitmap(bitmap)
         val prompt = buildPrompt(currentState, recentAttempts, knownPatternsSummary)
-        val endpoint = "$BASE_URL?key=$cleanKey"
+        val endpoint = "$BASE_URL_PREFIX$cleanModel:generateContent?key=$cleanKey"
 
         val requestPayload = JSONObject().apply {
             put(
@@ -245,8 +247,13 @@ $knownPatternsSummary
     )
 
     companion object {
-        private const val BASE_URL =
-            "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite:generateContent"
+        const val DEFAULT_MODEL = "gemini-3.5-flash-lite"
+        val SUPPORTED_MODELS = listOf(
+            "gemini-3.5-flash-lite",
+            "gemini-3.5-flash",
+        )
+        private const val BASE_URL_PREFIX =
+            "https://generativelanguage.googleapis.com/v1beta/models/"
         private const val MAX_WIDTH_PX = 720
         private const val JPEG_QUALITY = 60
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()

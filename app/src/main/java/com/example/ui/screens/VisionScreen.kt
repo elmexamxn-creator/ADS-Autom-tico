@@ -58,6 +58,7 @@ import com.example.ui.theme.JetBrainsMonoFontFamily
 fun VisionScreen(
     cycleState: CycleSnapshot,
     accessibilityEnabled: Boolean,
+    modelName: String,
     onOpenAccessibilitySettings: () -> Unit,
     onRunCycleNow: () -> Unit,
     onStopCycle: () -> Unit,
@@ -87,7 +88,7 @@ fun VisionScreen(
                     style = MaterialTheme.typography.headlineSmall,
                 )
                 Text(
-                    text = stringResource(R.string.vision_subtitle),
+                    text = stringResource(R.string.vision_subtitle, modelName),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

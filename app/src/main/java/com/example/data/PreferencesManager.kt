@@ -13,6 +13,7 @@ data class GameTarget(
 
 data class AgentConfig(
     val apiKey: String = "",
+    val modelName: String = PreferencesManager.DEFAULT_MODEL_NAME,
     val games: List<GameTarget> = emptyList(),
     val cycleEnabled: Boolean = false,
     val nextAlarmEpochMs: Long = 0L,
@@ -30,6 +31,7 @@ class PreferencesManager(context: Context) {
 
     fun loadConfig(): AgentConfig = AgentConfig(
         apiKey = prefs.getString(KEY_API_KEY, "") ?: "",
+        modelName = loadModelName(),
         games = loadGames(),
         cycleEnabled = prefs.getBoolean(KEY_CYCLE_ENABLED, false),
         nextAlarmEpochMs = prefs.getLong(KEY_NEXT_ALARM_MS, 0L),
@@ -39,6 +41,20 @@ class PreferencesManager(context: Context) {
 
     fun saveApiKey(apiKey: String) {
         prefs.edit().putString(KEY_API_KEY, apiKey.trim()).apply()
+    }
+
+    fun loadModelName(): String {
+        val stored = prefs.getString(KEY_MODEL_NAME, null)?.trim().orEmpty()
+        return if (stored.isEmpty() || stored == "gemini-2.5-flash-lite") {
+            DEFAULT_MODEL_NAME
+        } else {
+            stored
+        }
+    }
+
+    fun saveModelName(modelName: String) {
+        val clean = modelName.trim().ifEmpty { DEFAULT_MODEL_NAME }
+        prefs.edit().putString(KEY_MODEL_NAME, clean).apply()
     }
 
     fun loadGames(): List<GameTarget> {
@@ -133,8 +149,10 @@ class PreferencesManager(context: Context) {
     }
 
     companion object {
+        const val DEFAULT_MODEL_NAME = "gemini-3.5-flash-lite"
         private const val PREFS_NAME = "ad_agent_prefs"
         private const val KEY_API_KEY = "api_key"
+        private const val KEY_MODEL_NAME = "gemini_model_name"
         private const val KEY_GAMES_JSON = "games_list_json"
         private const val LEGACY_KEY_GAME_1 = "game_1_package"
         private const val LEGACY_KEY_GAME_2 = "game_2_package"

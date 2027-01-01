@@ -103,7 +103,7 @@ class CycleForegroundService : Service() {
                     "Ciclo autónomo de prueba iniciado"
                 }
                 CycleStateHolder.startCycle(
-                    status = "$header (${enabledGames.size} juegos activos)",
+                    status = "$header (${enabledGames.size} juegos · ${config.modelName})",
                     totalGames = enabledGames.size,
                 )
                 updateNotification("$header…")
@@ -111,6 +111,7 @@ class CycleForegroundService : Service() {
                 val processed = accessibilityService.runAutonomousCycle(
                     games = enabledGames,
                     apiKey = config.apiKey,
+                    modelName = config.modelName,
                     onStatusUpdate = { status -> updateNotification(status) },
                 )
 
