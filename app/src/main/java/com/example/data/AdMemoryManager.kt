@@ -17,6 +17,16 @@ data class AdPattern(
     val lastUpdated: String,
 )
 
+data class GameRouteMemory(
+    val packageName: String,
+    val gameName: String,
+    val navigationSteps: String,
+    val shopEntryCoords: String,
+    val adButtonCoords: String,
+    val successCount: Int,
+    val lastUpdated: String,
+)
+
 class AdMemoryManager(context: Context) {
 
     private val memoryFile = File(context.applicationContext.filesDir, MEMORY_FILE_NAME)
@@ -49,6 +59,97 @@ class AdMemoryManager(context: Context) {
             )
         }
         return result.sortedByDescending { it.successCount * 2 - it.failCount }
+    }
+
+    @Synchronized
+    fun getAllGameRoutes(): List<GameRouteMemory> {
+        val root = readRootObject()
+        val array = root.optJSONArray(KEY_GAME_ROUTES) ?: return emptyList()
+        val result = ArrayList<GameRouteMemory>(array.length())
+        for (i in 0 until array.length()) {
+            val obj = array.optJSONObject(i) ?: continue
+            val pkg = obj.optString(KEY_PACKAGE_NAME).trim()
+            if (pkg.isEmpty()) continue
+            result.add(
+                GameRouteMemory(
+                    packageName = pkg,
+                    gameName = obj.optString(KEY_GAME_NAME).ifBlank { pkg.substringAfterLast('.') },
+                    navigationSteps = obj.optString(KEY_NAVIGATION_STEPS),
+                    shopEntryCoords = obj.optString(KEY_SHOP_ENTRY_COORDS),
+                    adButtonCoords = obj.optString(KEY_AD_BUTTON_COORDS),
+                    successCount = obj.optInt(KEY_SUCCESS_COUNT, 0),
+                    lastUpdated = obj.optString(KEY_LAST_UPDATED),
+                )
+            )
+        }
+        return result.sortedByDescending { it.successCount }
+    }
+
+    @Synchronized
+    fun getGameRouteSummary(packageName: String): String {
+        val cleanPkg = packageName.trim()
+        val route = getAllGameRoutes().firstOrNull { it.packageName.equals(cleanPkg, ignoreCase = true) }
+            ?: return "Sin ruta guardada aún para este juego."
+        val shopPart = route.shopEntryCoords.ifBlank { "no registrado" }
+        val adPart = route.adButtonCoords.ifBlank { "no registrado" }
+        val stepsPart = route.navigationSteps.ifBlank { "sin pasos" }
+        return "Ruta aprendida (${route.gameName}, ok=${route.successCount}): abrir_tienda=$shopPart | boton_anuncio=$adPart | secuencia=$stepsPart"
+    }
+
+    @Synchronized
+    fun recordGameRoute(
+        packageName: String,
+        gameName: String,
+        navigationSteps: String,
+        shopEntryCoords: String = "",
+        adButtonCoords: String = "",
+    ) {
+        val cleanPkg = packageName.trim()
+        if (cleanPkg.isEmpty()) return
+        val cleanName = gameName.trim().ifEmpty { cleanPkg.substringAfterLast('.') }
+        val cleanSteps = navigationSteps.trim()
+        val root = readRootObject()
+        val routes = getAllGameRoutes().toMutableList()
+        val now = dateFormatter.format(Date())
+
+        val idx = routes.indexOfFirst { it.packageName.equals(cleanPkg, ignoreCase = true) }
+        if (idx >= 0) {
+            val existing = routes[idx]
+            routes[idx] = existing.copy(
+                gameName = cleanName,
+                navigationSteps = cleanSteps.ifBlank { existing.navigationSteps },
+                shopEntryCoords = shopEntryCoords.ifBlank { existing.shopEntryCoords },
+                adButtonCoords = adButtonCoords.ifBlank { existing.adButtonCoords },
+                successCount = existing.successCount + 1,
+                lastUpdated = now,
+            )
+        } else {
+            routes.add(
+                GameRouteMemory(
+                    packageName = cleanPkg,
+                    gameName = cleanName,
+                    navigationSteps = cleanSteps,
+                    shopEntryCoords = shopEntryCoords,
+                    adButtonCoords = adButtonCoords,
+                    successCount = 1,
+                    lastUpdated = now,
+                )
+            )
+        }
+
+        val limitedRoutes = routes
+            .sortedWith(compareByDescending<GameRouteMemory> { it.successCount }.thenByDescending { it.lastUpdated })
+            .take(MAX_GAME_ROUTES)
+        root.put(KEY_GAME_ROUTES, encodeGameRoutes(limitedRoutes))
+        writeRootObject(root)
+    }
+
+    @Synchronized
+    fun deleteGameRoute(packageName: String) {
+        val root = readRootObject()
+        val filtered = getAllGameRoutes().filterNot { it.packageName.equals(packageName, ignoreCase = true) }
+        root.put(KEY_GAME_ROUTES, encodeGameRoutes(filtered))
+        writeRootObject(root)
     }
 
     @Synchronized
@@ -151,6 +252,7 @@ class AdMemoryManager(context: Context) {
         val emptyRoot = JSONObject().apply {
             put(KEY_MAX_PATTERNS, MAX_PATTERNS)
             put(KEY_PATTERNS, JSONArray())
+            put(KEY_GAME_ROUTES, JSONArray())
         }
         writeRootObject(emptyRoot)
     }
@@ -181,6 +283,7 @@ class AdMemoryManager(context: Context) {
             return JSONObject().apply {
                 put(KEY_MAX_PATTERNS, MAX_PATTERNS)
                 put(KEY_PATTERNS, JSONArray())
+                put(KEY_GAME_ROUTES, JSONArray())
             }
         }
         return runCatching {
@@ -191,10 +294,12 @@ class AdMemoryManager(context: Context) {
         }.apply {
             if (!has(KEY_MAX_PATTERNS)) put(KEY_MAX_PATTERNS, MAX_PATTERNS)
             if (!has(KEY_PATTERNS)) put(KEY_PATTERNS, JSONArray())
+            if (!has(KEY_GAME_ROUTES)) put(KEY_GAME_ROUTES, JSONArray())
         }
     }
 
     private fun savePatterns(patterns: List<AdPattern>) {
+        val root = readRootObject()
         val array = JSONArray()
         for (pattern in patterns) {
             val obj = JSONObject().apply {
@@ -207,11 +312,26 @@ class AdMemoryManager(context: Context) {
             }
             array.put(obj)
         }
-        val root = JSONObject().apply {
-            put(KEY_MAX_PATTERNS, MAX_PATTERNS)
-            put(KEY_PATTERNS, array)
-        }
+        root.put(KEY_MAX_PATTERNS, MAX_PATTERNS)
+        root.put(KEY_PATTERNS, array)
         writeRootObject(root)
+    }
+
+    private fun encodeGameRoutes(routes: List<GameRouteMemory>): JSONArray {
+        val array = JSONArray()
+        for (route in routes) {
+            val obj = JSONObject().apply {
+                put(KEY_PACKAGE_NAME, route.packageName)
+                put(KEY_GAME_NAME, route.gameName)
+                put(KEY_NAVIGATION_STEPS, route.navigationSteps)
+                put(KEY_SHOP_ENTRY_COORDS, route.shopEntryCoords)
+                put(KEY_AD_BUTTON_COORDS, route.adButtonCoords)
+                put(KEY_SUCCESS_COUNT, route.successCount)
+                put(KEY_LAST_UPDATED, route.lastUpdated)
+            }
+            array.put(obj)
+        }
+        return array
     }
 
     private fun writeRootObject(root: JSONObject) {
@@ -226,14 +346,21 @@ class AdMemoryManager(context: Context) {
     companion object {
         const val MEMORY_FILE_NAME = "ads_memory.json"
         const val MAX_PATTERNS = 25
+        private const val MAX_GAME_ROUTES = 20
         private const val MAX_TRAPS_PER_PATTERN = 12
         private const val KEY_MAX_PATTERNS = "max_patterns"
         private const val KEY_PATTERNS = "patterns"
+        private const val KEY_GAME_ROUTES = "game_routes"
         private const val KEY_AD_SIGNATURE = "ad_signature"
         private const val KEY_SUCCESSFUL_STEPS = "successful_steps"
         private const val KEY_TRAPS_TO_AVOID = "traps_to_avoid"
         private const val KEY_SUCCESS_COUNT = "success_count"
         private const val KEY_FAIL_COUNT = "fail_count"
         private const val KEY_LAST_UPDATED = "last_updated"
+        private const val KEY_PACKAGE_NAME = "package_name"
+        private const val KEY_GAME_NAME = "game_name"
+        private const val KEY_NAVIGATION_STEPS = "navigation_steps"
+        private const val KEY_SHOP_ENTRY_COORDS = "shop_entry_coords"
+        private const val KEY_AD_BUTTON_COORDS = "ad_button_coords"
     }
 }

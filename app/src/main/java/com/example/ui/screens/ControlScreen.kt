@@ -39,12 +39,14 @@ import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.BatteryChargingFull
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Save
 import androidx.compose.material.icons.outlined.SportsEsports
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -61,6 +63,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -84,6 +87,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.GameTarget
+import com.example.data.PreferencesManager
 import com.example.network.GeminiVisionClient
 import com.example.service.CycleSnapshot
 import com.example.ui.AdAgentUiState
@@ -101,6 +105,7 @@ fun ControlScreen(
     onSaveApiKey: () -> Unit,
     onOpenAddGameDialog: () -> Unit,
     onToggleGame: (GameTarget, Boolean) -> Unit,
+    onUpdateGameInstructions: (GameTarget, String) -> Unit,
     onRemoveGame: (GameTarget) -> Unit,
     onLaunchGame: (String) -> Unit,
     onEnableCycle: () -> Unit,
@@ -155,6 +160,7 @@ fun ControlScreen(
                 appIcons = state.appIcons,
                 onAddGameClick = onOpenAddGameDialog,
                 onToggleGame = onToggleGame,
+                onUpdateGameInstructions = onUpdateGameInstructions,
                 onRemoveGame = onRemoveGame,
                 onLaunchGame = onLaunchGame,
             )
@@ -554,10 +560,12 @@ private fun DynamicGamesCard(
     appIcons: Map<String, ImageBitmap>,
     onAddGameClick: () -> Unit,
     onToggleGame: (GameTarget, Boolean) -> Unit,
+    onUpdateGameInstructions: (GameTarget, String) -> Unit,
     onRemoveGame: (GameTarget) -> Unit,
     onLaunchGame: (String) -> Unit,
 ) {
     val enabledCount = remember(games) { games.count { it.enabled } }
+    var editingGame by remember { mutableStateOf<GameTarget?>(null) }
 
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -639,6 +647,7 @@ private fun DynamicGamesCard(
                         game = game,
                         icon = appIcons[game.packageName],
                         onToggle = { checked -> onToggleGame(game, checked) },
+                        onEditRules = { editingGame = game },
                         onLaunch = { onLaunchGame(game.packageName) },
                         onRemove = { onRemoveGame(game) },
                     )
@@ -649,6 +658,18 @@ private fun DynamicGamesCard(
             }
         }
     }
+
+    val target = editingGame
+    if (target != null) {
+        GameInstructionsDialog(
+            game = target,
+            onSave = { newText ->
+                onUpdateGameInstructions(target, newText)
+                editingGame = null
+            },
+            onDismiss = { editingGame = null },
+        )
+    }
 }
 
 @Composable
@@ -656,88 +677,189 @@ private fun GameRowItem(
     game: GameTarget,
     icon: ImageBitmap?,
     onToggle: (Boolean) -> Unit,
+    onEditRules: () -> Unit,
     onLaunch: () -> Unit,
     onRemove: () -> Unit,
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        if (icon != null) {
-            Image(
-                bitmap = icon,
-                contentDescription = game.displayName,
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .alpha(if (game.enabled) 1f else 0.45f),
-            )
-        } else {
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceContainer,
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier
-                    .size(40.dp)
-                    .alpha(if (game.enabled) 1f else 0.45f),
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.SportsEsports,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.padding(8.dp),
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            if (icon != null) {
+                Image(
+                    bitmap = icon,
+                    contentDescription = game.displayName,
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .alpha(if (game.enabled) 1f else 0.45f),
+                )
+            } else {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .size(40.dp)
+                        .alpha(if (game.enabled) 1f else 0.45f),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.SportsEsports,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(8.dp),
+                    )
+                }
+            }
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = game.displayName,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = if (game.enabled) {
+                        MaterialTheme.colorScheme.onSurface
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = game.packageName,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
-        }
 
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = game.displayName,
-                style = MaterialTheme.typography.titleSmall,
-                color = if (game.enabled) {
-                    MaterialTheme.colorScheme.onSurface
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = game.packageName,
-                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+            Switch(
+                checked = game.enabled,
+                onCheckedChange = onToggle,
+                modifier = Modifier.testTag("game_switch_${game.packageName}"),
             )
         }
 
-        IconButton(onClick = onLaunch) {
-            Icon(
-                imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
-                contentDescription = stringResource(R.string.cd_launch_game),
-                tint = MaterialTheme.colorScheme.secondary,
-            )
-        }
-
-        Switch(
-            checked = game.enabled,
-            onCheckedChange = onToggle,
-            modifier = Modifier.testTag("game_switch_${game.packageName}"),
-        )
-
-        IconButton(
-            onClick = onRemove,
-            modifier = Modifier.testTag("game_delete_${game.packageName}"),
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Icon(
-                imageVector = Icons.Outlined.Delete,
-                contentDescription = stringResource(R.string.cd_delete_game),
-                tint = MaterialTheme.colorScheme.error,
-            )
+            if (game.instructions.isNotBlank()) {
+                Surface(
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
+                    shape = RoundedCornerShape(999.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.rules_badge_active),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
+                }
+            } else {
+                Spacer(modifier = Modifier.size(1.dp))
+            }
+
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(
+                    onClick = onEditRules,
+                    modifier = Modifier.testTag("game_rules_${game.packageName}"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.EditNote,
+                        contentDescription = stringResource(R.string.cd_edit_rules),
+                        tint = if (game.instructions.isNotBlank()) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                    )
+                }
+                IconButton(onClick = onLaunch) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
+                        contentDescription = stringResource(R.string.cd_launch_game),
+                        tint = MaterialTheme.colorScheme.secondary,
+                    )
+                }
+                IconButton(
+                    onClick = onRemove,
+                    modifier = Modifier.testTag("game_delete_${game.packageName}"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Delete,
+                        contentDescription = stringResource(R.string.cd_delete_game),
+                        tint = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
         }
     }
+}
+
+@Composable
+private fun GameInstructionsDialog(
+    game: GameTarget,
+    onSave: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var text by remember(game.packageName) { mutableStateOf(game.instructions) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(text = stringResource(R.string.rules_dialog_title))
+                Text(
+                    text = game.displayName,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.secondary,
+                )
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedButton(
+                    onClick = { text = PreferencesManager.MILLION_LORDS_PRESET_RULES },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("load_million_lords_rules_button"),
+                    shape = RoundedCornerShape(10.dp),
+                ) {
+                    Text(stringResource(R.string.rules_preset_million_lords))
+                }
+
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(180.dp)
+                        .testTag("game_instructions_input"),
+                    label = { Text(stringResource(R.string.rules_field_label)) },
+                    placeholder = { Text(stringResource(R.string.rules_field_hint)) },
+                    maxLines = 10,
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSave(text) },
+                modifier = Modifier.testTag("save_game_rules_button"),
+            ) {
+                Text(stringResource(R.string.save_rules))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.cancel))
+            }
+        },
+    )
 }
 
 @Composable

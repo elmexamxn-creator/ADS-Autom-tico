@@ -104,6 +104,7 @@ class AdAgentAccessibilityService : AccessibilityService() {
             delay(INITIAL_LAUNCH_WAIT_MS)
 
             runSingleGameLoop(
+                game = game,
                 gameLabel = label,
                 gameIndex = gamePosition,
                 totalGames = games.size,
@@ -112,7 +113,6 @@ class AdAgentAccessibilityService : AccessibilityService() {
                 onStatusUpdate = onStatusUpdate,
             )
 
-            // Cierre limpio antes del siguiente juego
             CycleStateHolder.updateProgress(
                 status = "Cerrando $label y volviendo a Inicio…",
                 gameLabel = label,
@@ -126,6 +126,7 @@ class AdAgentAccessibilityService : AccessibilityService() {
     }
 
     private suspend fun runSingleGameLoop(
+        game: GameTarget,
         gameLabel: String,
         gameIndex: Int,
         totalGames: Int,
@@ -135,13 +136,14 @@ class AdAgentAccessibilityService : AccessibilityService() {
     ) {
         var currentState = "loading"
         val recentAttempts = ArrayList<String>(4)
-        val successfulSteps = ArrayList<String>(6)
+        val successfulSteps = ArrayList<String>(10)
+        val navigationSteps = ArrayList<String>(12)
+        var shopEntryCoords = ""
+        var adButtonCoords = ""
         var lastSignature = "anuncio_desconocido"
 
         var previousFingerprint: IntArray? = null
-        var pendingTapCoords: Pair<Int, Int>? = null
-        var pendingTapSignature: String? = null
-        var pendingTapState: String? = null
+        var pendingAction: PendingGesture? = null
 
         for (step in 1..MAX_STEPS_PER_GAME) {
             val bitmap = takeLiveScreenshot()
@@ -158,27 +160,44 @@ class AdAgentAccessibilityService : AccessibilityService() {
 
             val currentFingerprint = computeFrameFingerprint(bitmap)
 
-            // Si en el paso anterior hicimos un tap y la pantalla no cambió -> trampa detectada
-            if (previousFingerprint != null && pendingTapCoords != null) {
+            if (previousFingerprint != null && pendingAction != null) {
                 val changed = hasFrameChanged(previousFingerprint, currentFingerprint)
+                val gesture = pendingAction
                 if (!changed) {
-                    val (tx, ty) = pendingTapCoords
-                    val sig = pendingTapSignature ?: lastSignature
-                    val trapNote = "trampa ($tx,$ty) ${pendingTapState ?: currentState}"
-                    memoryManager.recordTrap(sig, trapNote)
-                    CycleStateHolder.appendLog("Trampa aprendida en [$sig]: ($tx,$ty) no avanzó la pantalla.")
+                    val trapNote = if (gesture.isSwipe) {
+                        "swipe_fallido (${gesture.x1},${gesture.y1}->${gesture.x2},${gesture.y2}) ${gesture.state}"
+                    } else {
+                        "trampa (${gesture.x1},${gesture.y1}) ${gesture.state}"
+                    }
+                    memoryManager.recordTrap(gesture.signature, trapNote)
+                    CycleStateHolder.appendLog("Trampa aprendida en [${gesture.signature}]: $trapNote")
                 } else {
-                    val (tx, ty) = pendingTapCoords
-                    successfulSteps.add("tocar ($tx,$ty)")
+                    val stepDesc = if (gesture.isSwipe) {
+                        "swipe (${gesture.x1},${gesture.y1}->${gesture.x2},${gesture.y2})"
+                    } else {
+                        "tocar (${gesture.x1},${gesture.y1})"
+                    }
+                    successfulSteps.add(stepDesc)
+                    navigationSteps.add(stepDesc)
+
+                    if (!gesture.isSwipe) {
+                        val lowerSig = gesture.signature.lowercase()
+                        val lowerReason = gesture.reason.lowercase()
+                        if (shopEntryCoords.isEmpty() && (gesture.state == "lobby" || lowerReason.contains("tienda") || lowerReason.contains("zafiro") || lowerReason.contains("+"))) {
+                            shopEntryCoords = "(${gesture.x1},${gesture.y1})"
+                        }
+                        if (adButtonCoords.isEmpty() && (lowerReason.contains("anuncio") || lowerReason.contains("recompensa") || lowerSig.contains("tienda"))) {
+                            adButtonCoords = "(${gesture.x1},${gesture.y1})"
+                        }
+                    }
                 }
-                pendingTapCoords = null
-                pendingTapSignature = null
-                pendingTapState = null
+                pendingAction = null
             }
 
             previousFingerprint = currentFingerprint
 
             val knownSummary = memoryManager.getCompactSummary()
+            val gameRouteSummary = memoryManager.getGameRouteSummary(game.packageName)
             onStatusUpdate("$gameLabel ($gameIndex/$totalGames) · Paso $step/$MAX_STEPS_PER_GAME: analizando…")
 
             when (
@@ -189,6 +208,9 @@ class AdAgentAccessibilityService : AccessibilityService() {
                     recentAttempts = recentAttempts,
                     knownPatternsSummary = knownSummary,
                     modelName = modelName,
+                    gameName = gameLabel,
+                    gameInstructions = game.instructions,
+                    gameRouteSummary = gameRouteSummary,
                 )
             ) {
                 is VisionResult.Error -> {
@@ -206,11 +228,10 @@ class AdAgentAccessibilityService : AccessibilityService() {
                     lastSignature = decision.adSignature
                     currentState = decision.screenState
 
-                    val attemptEntry = "${decision.screenState} -> ${decision.action}(${decision.x},${decision.y}) [${decision.adSignature}]"
+                    val attemptEntry = formatAttemptEntry(decision)
                     recentAttempts.add(attemptEntry)
                     if (recentAttempts.size > 3) recentAttempts.removeAt(0)
 
-                    // Guardamos una copia compacta para previsualización en vivo sin filtrar hardware buffers
                     val previewBitmap = createPreviewCopy(bitmap)
                     CycleStateHolder.updateLiveVision(
                         screenshot = previewBitmap,
@@ -221,16 +242,22 @@ class AdAgentAccessibilityService : AccessibilityService() {
                     )
                     onStatusUpdate("$gameLabel · $step/$MAX_STEPS_PER_GAME: ${decision.screenState} → ${decision.action}")
 
-                    if (handleDecision(decision, gameLabel, successfulSteps) { tx, ty ->
-                            pendingTapCoords = tx to ty
-                            pendingTapSignature = decision.adSignature
-                            pendingTapState = decision.screenState
+                    if (handleDecision(decision, gameLabel, successfulSteps) { gesture ->
+                            pendingAction = gesture
                         }
                     ) {
-                        // reward_confirmed -> guardar receta exitosa y salir de este juego
-                        val stepsText = successfulSteps.joinToString(" -> ").ifBlank { "esperar -> recompensa" }
-                        memoryManager.recordSuccess(lastSignature, stepsText)
-                        CycleStateHolder.appendLog("Éxito guardado en ads_memory.json para [$lastSignature].")
+                        val adStepsText = successfulSteps.joinToString(" -> ").ifBlank { "esperar -> recompensa" }
+                        memoryManager.recordSuccess(lastSignature, adStepsText)
+
+                        val navStepsText = navigationSteps.joinToString(" -> ").ifBlank { adStepsText }
+                        memoryManager.recordGameRoute(
+                            packageName = game.packageName,
+                            gameName = gameLabel,
+                            navigationSteps = navStepsText,
+                            shopEntryCoords = shopEntryCoords,
+                            adButtonCoords = adButtonCoords,
+                        )
+                        CycleStateHolder.appendLog("Éxito y ruta guardados en ads_memory.json para [$gameLabel / $lastSignature].")
                         bitmap.recycle()
                         return
                     }
@@ -250,15 +277,11 @@ class AdAgentAccessibilityService : AccessibilityService() {
         )
     }
 
-    /**
-     * Ejecuta la acción indicada por Gemini.
-     * Devuelve true cuando se confirmó la recompensa y debe finalizarse el juego actual.
-     */
     private suspend fun handleDecision(
         decision: VisionDecision,
         gameLabel: String,
         successfulSteps: MutableList<String>,
-        onTapDispatched: (Int, Int) -> Unit,
+        onGestureDispatched: (PendingGesture) -> Unit,
     ): Boolean {
         return when (decision.screenState) {
             "reward_confirmed" -> {
@@ -283,11 +306,51 @@ class AdAgentAccessibilityService : AccessibilityService() {
                     "tap" -> {
                         val tapped = performNormalizedTap(decision.x, decision.y)
                         if (tapped) {
-                            onTapDispatched(decision.x, decision.y)
+                            onGestureDispatched(
+                                PendingGesture(
+                                    isSwipe = false,
+                                    x1 = decision.x,
+                                    y1 = decision.y,
+                                    x2 = decision.x,
+                                    y2 = decision.y,
+                                    signature = decision.adSignature,
+                                    state = decision.screenState,
+                                    reason = decision.reason,
+                                )
+                            )
                         } else {
-                            CycleStateHolder.appendLog("[$gameLabel] Falló dispatchGesture en (${decision.x},${decision.y}).")
+                            CycleStateHolder.appendLog("[$gameLabel] Falló tap en (${decision.x},${decision.y}).")
                         }
                         delay(AFTER_TAP_WAIT_MS)
+                    }
+
+                    "swipe" -> {
+                        val swiped = performNormalizedSwipe(
+                            x1 = decision.x1,
+                            y1 = decision.y1,
+                            x2 = decision.x2,
+                            y2 = decision.y2,
+                            durationMs = SWIPE_DURATION_MS,
+                        )
+                        if (swiped) {
+                            onGestureDispatched(
+                                PendingGesture(
+                                    isSwipe = true,
+                                    x1 = decision.x1,
+                                    y1 = decision.y1,
+                                    x2 = decision.x2,
+                                    y2 = decision.y2,
+                                    signature = decision.adSignature,
+                                    state = decision.screenState,
+                                    reason = decision.reason,
+                                )
+                            )
+                        } else {
+                            CycleStateHolder.appendLog(
+                                "[$gameLabel] Falló swipe (${decision.x1},${decision.y1}->${decision.x2},${decision.y2})."
+                            )
+                        }
+                        delay(AFTER_SWIPE_WAIT_MS)
                     }
 
                     "back" -> {
@@ -309,6 +372,12 @@ class AdAgentAccessibilityService : AccessibilityService() {
                 false
             }
         }
+    }
+
+    private fun formatAttemptEntry(d: VisionDecision): String = if (d.action == "swipe") {
+        "${d.screenState} -> swipe(${d.x1},${d.y1}->${d.x2},${d.y2}) [${d.adSignature}]"
+    } else {
+        "${d.screenState} -> ${d.action}(${d.x},${d.y}) [${d.adSignature}]"
     }
 
     private suspend fun takeLiveScreenshot(): Bitmap? {
@@ -361,30 +430,56 @@ class AdAgentAccessibilityService : AccessibilityService() {
         val py = (normY.coerceIn(0, 1000) / 1000f * screenH).coerceIn(1f, (screenH - 1).toFloat())
 
         val path = Path().apply { moveTo(px, py) }
-        val stroke = GestureDescription.StrokeDescription(path, 0L, 90L)
+        val stroke = GestureDescription.StrokeDescription(path, 0L, TAP_DURATION_MS)
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
-
-        return withTimeoutOrNull(3_000L) {
-            suspendCancellableCoroutine { cont ->
-                val accepted = dispatchGesture(
-                    gesture,
-                    object : GestureResultCallback() {
-                        override fun onCompleted(gestureDescription: GestureDescription?) {
-                            if (cont.isActive) cont.resume(true)
-                        }
-
-                        override fun onCancelled(gestureDescription: GestureDescription?) {
-                            if (cont.isActive) cont.resume(false)
-                        }
-                    },
-                    null,
-                )
-                if (!accepted && cont.isActive) {
-                    cont.resume(false)
-                }
-            }
-        } ?: false
+        return dispatchGestureSuspended(gesture, timeoutMs = 3_000L)
     }
+
+    private suspend fun performNormalizedSwipe(
+        x1: Int,
+        y1: Int,
+        x2: Int,
+        y2: Int,
+        durationMs: Long = SWIPE_DURATION_MS,
+    ): Boolean {
+        val (screenW, screenH) = getDisplayDimensions()
+        val startX = (x1.coerceIn(0, 1000) / 1000f * screenW).coerceIn(1f, (screenW - 1).toFloat())
+        val startY = (y1.coerceIn(0, 1000) / 1000f * screenH).coerceIn(1f, (screenH - 1).toFloat())
+        val endX = (x2.coerceIn(0, 1000) / 1000f * screenW).coerceIn(1f, (screenW - 1).toFloat())
+        val endY = (y2.coerceIn(0, 1000) / 1000f * screenH).coerceIn(1f, (screenH - 1).toFloat())
+
+        val path = Path().apply {
+            moveTo(startX, startY)
+            lineTo(endX, endY)
+        }
+        val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs)
+        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+        return dispatchGestureSuspended(gesture, timeoutMs = 4_000L)
+    }
+
+    private suspend fun dispatchGestureSuspended(
+        gesture: GestureDescription,
+        timeoutMs: Long,
+    ): Boolean = withTimeoutOrNull(timeoutMs) {
+        suspendCancellableCoroutine { cont ->
+            val accepted = dispatchGesture(
+                gesture,
+                object : GestureResultCallback() {
+                    override fun onCompleted(gestureDescription: GestureDescription?) {
+                        if (cont.isActive) cont.resume(true)
+                    }
+
+                    override fun onCancelled(gestureDescription: GestureDescription?) {
+                        if (cont.isActive) cont.resume(false)
+                    }
+                },
+                null,
+            )
+            if (!accepted && cont.isActive) {
+                cont.resume(false)
+            }
+        }
+    } ?: false
 
     private fun getDisplayDimensions(): Pair<Int, Int> {
         val wm = getSystemService(WindowManager::class.java)
@@ -432,11 +527,25 @@ class AdAgentAccessibilityService : AccessibilityService() {
         }
     }
 
+    private data class PendingGesture(
+        val isSwipe: Boolean,
+        val x1: Int,
+        val y1: Int,
+        val x2: Int,
+        val y2: Int,
+        val signature: String,
+        val state: String,
+        val reason: String,
+    )
+
     companion object {
         const val MAX_STEPS_PER_GAME = CycleStateHolder.MAX_STEPS_PER_GAME
+        private const val TAP_DURATION_MS = 90L
+        private const val SWIPE_DURATION_MS = 400L
         private const val SCREENSHOT_TIMEOUT_MS = 8_000L
         private const val INITIAL_LAUNCH_WAIT_MS = 4_500L
         private const val AFTER_TAP_WAIT_MS = 3_200L
+        private const val AFTER_SWIPE_WAIT_MS = 2_000L
         private const val BETWEEN_GAMES_WAIT_MS = 1_500L
         private const val FRAME_CHANGE_THRESHOLD = 4.5f
 

@@ -36,7 +36,14 @@
     <string name="launch_game">Abrir</string>
     <string name="cd_delete_game">Eliminar juego</string>
     <string name="cd_launch_game">Abrir juego</string>
+    <string name="cd_edit_rules">Editar reglas del juego</string>
     <string name="cd_toggle_game">Activar o desactivar juego</string>
+    <string name="rules_badge_active">Reglas personalizadas</string>
+    <string name="rules_dialog_title">Instrucciones / Reglas del juego</string>
+    <string name="rules_field_label">Reglas específicas para Gemini</string>
+    <string name="rules_field_hint">Ej. no tocar calendario diario, tocar + verde arriba a la izquierda…</string>
+    <string name="rules_preset_million_lords">Cargar reglas Million Lords</string>
+    <string name="save_rules">Guardar reglas</string>
     <string name="app_not_installed">No se encontró una app lanzable para este paquete</string>
     <string name="game_added_msg">Juego agregado a la lista</string>
     <string name="game_duplicate_msg">Ese paquete ya está en la lista</string>
@@ -95,6 +102,7 @@
     <string name="vision_result_title">Última decisión JSON de Gemini</string>
     <string name="compressed_info">Comprimida: %1$d KB</string>
     <string name="analysis_coords">Coordenadas: (%1$d, %2$d) / 1000</string>
+    <string name="analysis_swipe_coords">Swipe: (%1$d,%2$d) → (%3$d,%4$d)</string>
     <string name="cd_screenshot_preview">Última captura en vivo con marcador de toque</string>
     <string name="cd_toggle_api_key">Mostrar u ocultar API Key</string>
     <string name="live_service_on">Servicio conectado</string>
@@ -121,6 +129,11 @@
     <string name="traps_label">Trampas a evitar</string>
     <string name="no_traps_yet">Sin trampas registradas</string>
     <string name="no_steps_yet">Sin secuencia registrada aún</string>
+    <string name="routes_section_title">Rutas aprendidas por juego</string>
+    <string name="route_shop_label">Abrir tienda:</string>
+    <string name="route_ad_label">Botón anuncio:</string>
+    <string name="route_steps_label">Secuencia:</string>
+    <string name="cd_delete_route">Eliminar ruta del juego</string>
     <string name="cd_delete_pattern">Eliminar patrón</string>
     <string name="cd_copy_json">Copiar JSON</string>
     <string name="json_copied_msg">JSON copiado al portapapeles</string>

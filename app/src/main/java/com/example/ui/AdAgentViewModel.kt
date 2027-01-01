@@ -18,6 +18,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.AdMemoryManager
 import com.example.data.AdPattern
 import com.example.data.AgentConfig
+import com.example.data.GameRouteMemory
 import com.example.data.GameTarget
 import com.example.data.PreferencesManager
 import com.example.receiver.HourlyAlarmReceiver
@@ -47,6 +48,7 @@ data class AdAgentUiState(
     val selectedModel: String = PreferencesManager.DEFAULT_MODEL_NAME,
     val config: AgentConfig = AgentConfig(),
     val patterns: List<AdPattern> = emptyList(),
+    val gameRoutes: List<GameRouteMemory> = emptyList(),
     val rawMemoryJson: String = "{}",
     val accessibilityEnabled: Boolean = false,
     val canScheduleExactAlarm: Boolean = true,
@@ -132,8 +134,9 @@ class AdAgentViewModel(application: Application) : AndroidViewModel(application)
 
     fun refreshMemory() {
         val patterns = memoryManager.getAllPatterns()
+        val routes = memoryManager.getAllGameRoutes()
         val raw = memoryManager.getRawJson()
-        _uiState.update { it.copy(patterns = patterns, rawMemoryJson = raw) }
+        _uiState.update { it.copy(patterns = patterns, gameRoutes = routes, rawMemoryJson = raw) }
     }
 
     fun saveApiKey() {
@@ -162,6 +165,21 @@ class AdAgentViewModel(application: Application) : AndroidViewModel(application)
     fun toggleGame(game: GameTarget, enabled: Boolean) {
         prefsManager.toggleGame(game.packageName, enabled)
         _uiState.update { it.copy(config = prefsManager.loadConfig()) }
+    }
+
+    fun updateGameInstructions(game: GameTarget, instructions: String) {
+        prefsManager.updateGameInstructions(game.packageName, instructions)
+        _uiState.update {
+            it.copy(
+                config = prefsManager.loadConfig(),
+                snackbarMessage = "Reglas guardadas para ${game.displayName}",
+            )
+        }
+    }
+
+    fun deleteGameRoute(packageName: String) {
+        memoryManager.deleteGameRoute(packageName)
+        refreshMemory()
     }
 
     fun removeGame(game: GameTarget) {

@@ -150,6 +150,7 @@ fun AdAgentApp(
                             onSaveApiKey = viewModel::saveApiKey,
                             onOpenAddGameDialog = { showAddGameDialog = true },
                             onToggleGame = viewModel::toggleGame,
+                            onUpdateGameInstructions = viewModel::updateGameInstructions,
                             onRemoveGame = viewModel::removeGame,
                             onLaunchGame = viewModel::launchGame,
                             onEnableCycle = viewModel::enableHourlyCycle,
@@ -178,8 +179,10 @@ fun AdAgentApp(
 
                         AdAgentTab.MEMORY -> MemoryScreen(
                             patterns = uiState.patterns,
+                            gameRoutes = uiState.gameRoutes,
                             rawJson = uiState.rawMemoryJson,
                             onDeletePattern = viewModel::deletePattern,
+                            onDeleteRoute = viewModel::deleteGameRoute,
                             onClearMemory = viewModel::clearAllMemory,
                             onJsonCopied = {
                                 viewModel.showMessage("JSON copiado al portapapeles")

@@ -296,6 +296,39 @@ private fun LiveScreenshotCard(
                             strokeWidth = 2.dp.toPx(),
                         )
                     }
+                } else if (decision != null && decision.action == "swipe") {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val start = Offset(
+                            x = (decision.x1 / 1000f) * size.width,
+                            y = (decision.y1 / 1000f) * size.height,
+                        )
+                        val end = Offset(
+                            x = (decision.x2 / 1000f) * size.width,
+                            y = (decision.y2 / 1000f) * size.height,
+                        )
+                        drawLine(
+                            color = secondaryColor,
+                            start = start,
+                            end = end,
+                            strokeWidth = 5.dp.toPx(),
+                        )
+                        drawCircle(
+                            color = secondaryColor,
+                            radius = 10.dp.toPx(),
+                            center = start,
+                        )
+                        drawCircle(
+                            color = targetColor,
+                            radius = 14.dp.toPx(),
+                            center = end,
+                            style = Stroke(width = 3.dp.toPx()),
+                        )
+                        drawCircle(
+                            color = targetColor,
+                            radius = 5.dp.toPx(),
+                            center = end,
+                        )
+                    }
                 }
             }
         }
@@ -348,7 +381,17 @@ private fun LiveDecisionCard(decision: VisionDecision) {
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
-                    text = stringResource(R.string.analysis_coords, decision.x, decision.y),
+                    text = if (decision.action == "swipe") {
+                        stringResource(
+                            R.string.analysis_swipe_coords,
+                            decision.x1,
+                            decision.y1,
+                            decision.x2,
+                            decision.y2,
+                        )
+                    } else {
+                        stringResource(R.string.analysis_coords, decision.x, decision.y)
+                    },
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.secondary,
                 )

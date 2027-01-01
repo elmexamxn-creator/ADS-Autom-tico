@@ -20,6 +20,10 @@ data class VisionDecision(
     val action: String,
     val x: Int,
     val y: Int,
+    val x1: Int = 0,
+    val y1: Int = 0,
+    val x2: Int = 0,
+    val y2: Int = 0,
     val reason: String,
     val rawJson: String,
     val compressedSizeKb: Int,
@@ -47,6 +51,9 @@ class GeminiVisionClient(
         recentAttempts: List<String>,
         knownPatternsSummary: String,
         modelName: String = DEFAULT_MODEL,
+        gameName: String = "",
+        gameInstructions: String = "",
+        gameRouteSummary: String = "",
     ): VisionResult = withContext(Dispatchers.IO) {
         val cleanKey = apiKey.trim()
         if (cleanKey.isEmpty()) {
@@ -55,7 +62,14 @@ class GeminiVisionClient(
 
         val cleanModel = modelName.trim().ifEmpty { DEFAULT_MODEL }
         val compressed = compressBitmap(bitmap)
-        val prompt = buildPrompt(currentState, recentAttempts, knownPatternsSummary)
+        val prompt = buildPrompt(
+            currentState = currentState,
+            recentAttempts = recentAttempts,
+            knownPatternsSummary = knownPatternsSummary,
+            gameName = gameName,
+            gameInstructions = gameInstructions,
+            gameRouteSummary = gameRouteSummary,
+        )
         val endpoint = "$BASE_URL_PREFIX$cleanModel:generateContent?key=$cleanKey"
 
         val requestPayload = JSONObject().apply {
@@ -117,6 +131,9 @@ class GeminiVisionClient(
         currentState: String,
         recentAttempts: List<String>,
         knownPatternsSummary: String,
+        gameName: String,
+        gameInstructions: String,
+        gameRouteSummary: String,
     ): String {
         val attemptsBlock = if (recentAttempts.isEmpty()) {
             "Ninguno en este ciclo."
@@ -126,17 +143,43 @@ class GeminiVisionClient(
             }.joinToString("\n")
         }
 
+        val customRulesBlock = if (gameInstructions.isNotBlank()) {
+            gameInstructions.trim()
+        } else {
+            "Sin instrucciones personalizadas adicionales."
+        }
+
+        val routeBlock = gameRouteSummary.ifBlank {
+            "Sin ruta previa aprendida para este juego."
+        }
+
         return """
 Eres un analizador visual experto en pantallas de juegos móviles y anuncios recompensados.
-Analiza la captura adjunta y devuelve EXCLUSIVAMENTE un objeto JSON válido con este esquema exacto:
-{"screen_state":"loading|lobby|ad_playing|ad_action_ready|reward_confirmed|external_app","ad_signature":"nombre_red_o_anuncio","action":"wait|tap|back","x":0,"y":0,"reason":"breve explicacion en espanol"}
+Juego actual: ${gameName.ifBlank { "desconocido" }}
 
-Reglas:
-- x e y son coordenadas normalizadas de 0 a 1000 (0,0 esquina superior izquierda; 1000,1000 inferior derecha).
-- Si action es "wait" o "back", puedes enviar x=0, y=0.
-- Identifica la red publicitaria o nombre del anuncio en ad_signature (ej. "unity_ads", "applovin_max", "admob_video", "ironsource", "lobby_principal").
-- Nunca repitas una coordenada que ya falló en los intentos recientes.
+Analiza la captura adjunta y devuelve EXCLUSIVAMENTE un objeto JSON válido con este esquema exacto:
+{"screen_state":"loading|lobby|ad_playing|ad_action_ready|reward_confirmed|external_app","ad_signature":"nombre_red_o_anuncio","action":"wait|tap|swipe|back","x":0,"y":0,"x1":0,"y1":0,"x2":0,"y2":0,"reason":"breve explicacion en espanol"}
+
+Reglas de coordenadas y acciones:
+- Todas las coordenadas son normalizadas de 0 a 1000 (0,0 esquina superior izquierda; 1000,1000 inferior derecha).
+- Si "action" es "tap": usa "x" y "y" (puedes dejar x1,y1,x2,y2 en 0).
+- Si "action" es "swipe": usa "x1","y1" (inicio) y "x2","y2" (fin) para deslizar listas o tiendas horizontales (por ejemplo, de derecha a izquierda: x1=850, y1=500 -> x2=150, y2=500). Puedes dejar x,y en 0.
+- Si "action" es "wait" o "back": puedes dejar todas las coordenadas en 0.
+- Identifica la red publicitaria o pantalla en "ad_signature" (ej. "unity_ads", "applovin_max", "admob_video", "ironsource", "tienda_zafiros", "lobby_principal").
+- Nunca repitas una coordenada o deslizamiento que ya falló en los intentos recientes.
 - Evita trampas conocidas de la memoria episódica.
+
+REGLAS ESTRICTAS DE SEGURIDAD Y NAVEGACIÓN:
+- PROHIBIDO tocar ventanas emergentes de "Recompensas diarias" (Calendario), "Bonificación de reclutador" o cualquier botón que diga "Reclamar" dentro de esas ventanas no autorizadas.
+- Si aparece una ventana emergente inicial de calendario, recompensa diaria o reclutamiento, ciérrala tocando una zona vacía fuera del cuadro modal (ej. x=70, y=120) o devolviendo "action": "back", sin tocar ningún ítem ni botón verde de reclamar.
+- Una vez en el mapa principal (ej. Million Lords), busca el botón "+" verde junto al contador de zafiros/gemas arriba a la izquierda (aprox. x=148, y=270) para abrir la tienda.
+- Dentro de la tienda, toca la pestaña superior "Zafiros" (aprox. x=760, y=65) o haz "swipe" de derecha a izquierda (x1=850, y1=500 -> x2=150, y2=500) hasta encontrar la tarjeta "Recompensas / Ver anuncio" a la derecha, y tócala.
+
+Instrucciones / Reglas específicas del juego:
+$customRulesBlock
+
+Ruta de navegación aprendida para este juego:
+$routeBlock
 
 Contexto actual: $currentState
 Últimos 3 intentos (memoria de corto plazo):
@@ -214,14 +257,25 @@ $knownPatternsSummary
         val signature = obj.optString("ad_signature", "anuncio_desconocido").trim().ifEmpty { "anuncio_desconocido" }
         val x = obj.optInt("x", 0).coerceIn(0, 1000)
         val y = obj.optInt("y", 0).coerceIn(0, 1000)
+        val x1 = obj.optInt("x1", 0).coerceIn(0, 1000)
+        val y1 = obj.optInt("y1", 0).coerceIn(0, 1000)
+        val x2 = obj.optInt("x2", 0).coerceIn(0, 1000)
+        val y2 = obj.optInt("y2", 0).coerceIn(0, 1000)
         val reason = obj.optString("reason", "Análisis completado.").trim()
 
         val normalizedJson = JSONObject().apply {
             put("screen_state", screenState)
             put("ad_signature", signature)
             put("action", action)
-            put("x", x)
-            put("y", y)
+            if (action == "swipe") {
+                put("x1", x1)
+                put("y1", y1)
+                put("x2", x2)
+                put("y2", y2)
+            } else {
+                put("x", x)
+                put("y", y)
+            }
             put("reason", reason)
         }.toString(2)
 
@@ -231,6 +285,10 @@ $knownPatternsSummary
             action = action,
             x = x,
             y = y,
+            x1 = x1,
+            y1 = y1,
+            x2 = x2,
+            y2 = y2,
             reason = reason,
             rawJson = normalizedJson,
             compressedSizeKb = compressed.sizeKb,
@@ -265,6 +323,6 @@ $knownPatternsSummary
             "reward_confirmed",
             "external_app",
         )
-        private val VALID_ACTIONS = setOf("wait", "tap", "back")
+        private val VALID_ACTIONS = setOf("wait", "tap", "swipe", "back")
     }
 }

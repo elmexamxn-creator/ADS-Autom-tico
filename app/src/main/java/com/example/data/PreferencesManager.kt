@@ -9,6 +9,7 @@ data class GameTarget(
     val packageName: String,
     val displayName: String,
     val enabled: Boolean = true,
+    val instructions: String = "",
 )
 
 data class AgentConfig(
@@ -60,7 +61,6 @@ class PreferencesManager(context: Context) {
     fun loadGames(): List<GameTarget> {
         val raw = prefs.getString(KEY_GAMES_JSON, null)
         if (raw.isNullOrBlank()) {
-            // Migrate legacy fixed slots once if present
             val migrated = buildList {
                 val g1 = prefs.getString(LEGACY_KEY_GAME_1, "").orEmpty().trim()
                 val g2 = prefs.getString(LEGACY_KEY_GAME_2, "").orEmpty().trim()
@@ -84,7 +84,15 @@ class PreferencesManager(context: Context) {
                     if (pkg.isEmpty()) continue
                     val name = obj.optString(FIELD_NAME).trim().ifEmpty { pkg.substringAfterLast('.') }
                     val enabled = obj.optBoolean(FIELD_ENABLED, true)
-                    add(GameTarget(packageName = pkg, displayName = name, enabled = enabled))
+                    val instructions = obj.optString(FIELD_INSTRUCTIONS, "").trim()
+                    add(
+                        GameTarget(
+                            packageName = pkg,
+                            displayName = name,
+                            enabled = enabled,
+                            instructions = instructions,
+                        )
+                    )
                 }
             }
         }.getOrDefault(emptyList())
@@ -97,13 +105,14 @@ class PreferencesManager(context: Context) {
                 put(FIELD_PACKAGE, game.packageName.trim())
                 put(FIELD_NAME, game.displayName.trim().ifEmpty { game.packageName.substringAfterLast('.') })
                 put(FIELD_ENABLED, game.enabled)
+                put(FIELD_INSTRUCTIONS, game.instructions.trim())
             }
             array.put(obj)
         }
         prefs.edit().putString(KEY_GAMES_JSON, array.toString()).apply()
     }
 
-    fun addGame(packageName: String, displayName: String): Boolean {
+    fun addGame(packageName: String, displayName: String, instructions: String = ""): Boolean {
         val cleanPkg = packageName.trim()
         if (cleanPkg.isEmpty()) return false
         val current = loadGames().toMutableList()
@@ -111,7 +120,14 @@ class PreferencesManager(context: Context) {
             return false
         }
         val cleanName = displayName.trim().ifEmpty { cleanPkg.substringAfterLast('.') }
-        current.add(GameTarget(packageName = cleanPkg, displayName = cleanName, enabled = true))
+        current.add(
+            GameTarget(
+                packageName = cleanPkg,
+                displayName = cleanName,
+                enabled = true,
+                instructions = instructions.trim(),
+            )
+        )
         saveGames(current)
         return true
     }
@@ -120,6 +136,17 @@ class PreferencesManager(context: Context) {
         val updated = loadGames().map { game ->
             if (game.packageName.equals(packageName, ignoreCase = true)) {
                 game.copy(enabled = enabled)
+            } else {
+                game
+            }
+        }
+        saveGames(updated)
+    }
+
+    fun updateGameInstructions(packageName: String, instructions: String) {
+        val updated = loadGames().map { game ->
+            if (game.packageName.equals(packageName, ignoreCase = true)) {
+                game.copy(instructions = instructions.trim())
             } else {
                 game
             }
@@ -150,6 +177,12 @@ class PreferencesManager(context: Context) {
 
     companion object {
         const val DEFAULT_MODEL_NAME = "gemini-3.5-flash-lite"
+        val MILLION_LORDS_PRESET_RULES = """
+            - PROHIBIDO tocar ventanas emergentes de "Recompensas diarias" (Calendario), "Bonificación de reclutador" o botones de "Reclamar" dentro de esas ventanas. Si aparece una ventana modal inicial de calendario o reclutamiento, ciérrala tocando una zona vacía fuera del cuadro (ej. x=70, y=120) o con "action": "back".
+            - En el mapa principal, toca el botón "+" verde junto al contador de zafiros/gemas arriba a la izquierda (aprox. x=148, y=270) para abrir la tienda.
+            - Dentro de la tienda, toca la pestaña superior "Zafiros" (aprox. x=760, y=65) o haz "swipe" de derecha a izquierda (x1=850, y1=500 -> x2=150, y2=500) hasta encontrar la tarjeta "Recompensas / Ver anuncio" a la derecha, y tócala.
+        """.trimIndent()
+
         private const val PREFS_NAME = "ad_agent_prefs"
         private const val KEY_API_KEY = "api_key"
         private const val KEY_MODEL_NAME = "gemini_model_name"
@@ -163,5 +196,6 @@ class PreferencesManager(context: Context) {
         private const val FIELD_PACKAGE = "package_name"
         private const val FIELD_NAME = "display_name"
         private const val FIELD_ENABLED = "enabled"
+        private const val FIELD_INSTRUCTIONS = "instructions"
     }
 }

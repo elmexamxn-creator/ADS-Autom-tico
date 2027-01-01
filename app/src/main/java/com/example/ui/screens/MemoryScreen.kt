@@ -51,13 +51,16 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.AdMemoryManager
 import com.example.data.AdPattern
+import com.example.data.GameRouteMemory
 import com.example.ui.theme.JetBrainsMonoFontFamily
 
 @Composable
 fun MemoryScreen(
     patterns: List<AdPattern>,
+    gameRoutes: List<GameRouteMemory>,
     rawJson: String,
     onDeletePattern: (String) -> Unit,
+    onDeleteRoute: (String) -> Unit,
     onClearMemory: () -> Unit,
     onJsonCopied: () -> Unit,
     modifier: Modifier = Modifier,
@@ -136,6 +139,19 @@ fun MemoryScreen(
                     accent = MaterialTheme.colorScheme.tertiary,
                     modifier = Modifier.weight(1f),
                 )
+            }
+
+            if (gameRoutes.isNotEmpty()) {
+                Text(
+                    text = stringResource(R.string.routes_section_title),
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                gameRoutes.forEach { route ->
+                    GameRouteCard(
+                        route = route,
+                        onDelete = { onDeleteRoute(route.packageName) },
+                    )
+                }
             }
 
             if (patterns.isEmpty()) {
@@ -246,6 +262,73 @@ private fun MetricTile(
                 style = MaterialTheme.typography.titleLarge.copy(fontFamily = JetBrainsMonoFontFamily),
                 color = accent,
             )
+        }
+    }
+}
+
+@Composable
+private fun GameRouteCard(
+    route: GameRouteMemory,
+    onDelete: () -> Unit,
+) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        shape = RoundedCornerShape(18.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.4f), RoundedCornerShape(18.dp)),
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = route.gameName,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.secondary,
+                    )
+                    Text(
+                        text = "${route.packageName} · ok: ${route.successCount}",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                IconButton(onClick = onDelete) {
+                    Icon(
+                        imageVector = Icons.Outlined.Delete,
+                        contentDescription = stringResource(R.string.cd_delete_route),
+                        tint = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+
+            if (route.shopEntryCoords.isNotBlank()) {
+                Text(
+                    text = "${stringResource(R.string.route_shop_label)} ${route.shopEntryCoords}",
+                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+            }
+            if (route.adButtonCoords.isNotBlank()) {
+                Text(
+                    text = "${stringResource(R.string.route_ad_label)} ${route.adButtonCoords}",
+                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+            if (route.navigationSteps.isNotBlank()) {
+                Text(
+                    text = "${stringResource(R.string.route_steps_label)} ${route.navigationSteps}",
+                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
     }
 }

@@ -86,7 +86,12 @@ object CycleStateHolder {
         gameLabel: String,
     ) {
         _state.update { current ->
-            val msg = "[$gameLabel #$step] ${decision.screenState} -> ${decision.action}(${decision.x},${decision.y}) · ${decision.adSignature}"
+            val actionPart = if (decision.action == "swipe") {
+                "swipe(${decision.x1},${decision.y1}->${decision.x2},${decision.y2})"
+            } else {
+                "${decision.action}(${decision.x},${decision.y})"
+            }
+            val msg = "[$gameLabel #$step] ${decision.screenState} -> $actionPart · ${decision.adSignature}"
             val updatedLogs = (current.logs + CycleLogEntry(timeFormat.format(Date()), msg))
                 .takeLast(MAX_LOG_ENTRIES)
             current.copy(
