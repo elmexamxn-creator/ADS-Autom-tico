@@ -193,9 +193,20 @@ class AdAgentViewModel(application: Application) : AndroidViewModel(application)
             defaultDelayMs = defaultDelayMs,
             instructions = instructions,
         )
-        _uiState.update {
-            it.copy(
-                config = prefsManager.loadConfig(),
+        val updatedConfig = prefsManager.loadConfig()
+        _uiState.update { state ->
+            val updatedEditing = state.editingRouteGame?.let { current ->
+                if (current.packageName.equals(game.packageName, ignoreCase = true)) {
+                    updatedConfig.games.firstOrNull {
+                        it.packageName.equals(game.packageName, ignoreCase = true)
+                    } ?: current
+                } else {
+                    current
+                }
+            }
+            state.copy(
+                config = updatedConfig,
+                editingRouteGame = updatedEditing,
                 snackbarMessage = "Ajustes guardados para ${game.displayName} (x$repeatCount)",
             )
         }

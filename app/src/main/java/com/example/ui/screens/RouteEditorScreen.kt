@@ -1447,61 +1447,6 @@ private fun StepConfigDialog(
     )
 }
 
-@Composable
-private fun ScriptImportExportDialog(
-    initialScript: String,
-    onApplyScript: (String) -> String?,
-    onDismiss: () -> Unit,
-) {
-    var scriptText by remember { mutableStateOf(initialScript) }
-    var errorMsg by remember { mutableStateOf<String?>(null) }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.script_dialog_title)) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = stringResource(R.string.fixed_route_dialog_hint),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                OutlinedTextField(
-                    value = scriptText,
-                    onValueChange = {
-                        scriptText = it
-                        errorMsg = null
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(150.dp),
-                    label = { Text(stringResource(R.string.fixed_route_script_label)) },
-                    placeholder = { Text(stringResource(R.string.fixed_route_script_placeholder)) },
-                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFontFamily),
-                    maxLines = 8,
-                )
-                if (!errorMsg.isNullOrBlank()) {
-                    Text(
-                        text = errorMsg.orEmpty(),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            Button(onClick = { errorMsg = onApplyScript(scriptText) }) {
-                Text(stringResource(R.string.btn_apply_script))
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.cancel))
-            }
-        },
-    )
-}
-
 private fun formatDelay(ms: Long): String {
     return if (ms % 1_000L == 0L) "${ms / 1_000L}s" else "${ms}ms"
 }

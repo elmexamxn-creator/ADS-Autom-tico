@@ -60,7 +60,7 @@ import com.example.ui.components.AppPickerDialog
 import com.example.ui.screens.AuditScreen
 import com.example.ui.screens.ControlScreen
 import com.example.ui.screens.MemoryScreen
-import com.example.ui.screens.RouteEditorScreen
+import com.example.ui.screens.ScriptEditorScreen
 import com.example.ui.screens.VisionScreen
 import com.example.ui.theme.AdAgentTheme
 import com.example.ui.theme.ObsidianBg
@@ -145,13 +145,21 @@ fun AdAgentApp(
                         it.packageName.equals(editingGame.packageName, ignoreCase = true)
                     }
                 }
-                RouteEditorScreen(
+                ScriptEditorScreen(
                     game = editingGame,
                     route = activeRoute,
                     installedApps = uiState.installedApps,
                     loadTemplateBitmap = viewModel::loadTemplateBitmap,
                     onSaveSteps = { steps, adCoords ->
                         viewModel.saveFixedRouteSteps(editingGame, steps, adCoords)
+                    },
+                    onUpdateProfileSettings = { repeatCount, defaultDelayMs, instructions ->
+                        viewModel.updateGameProfileSettings(
+                            editingGame,
+                            repeatCount,
+                            defaultDelayMs,
+                            instructions,
+                        )
                     },
                     onDeleteTemplateFile = viewModel::deleteTemplateFile,
                     onDeleteRoute = { viewModel.deleteFixedUserRoute(editingGame) },

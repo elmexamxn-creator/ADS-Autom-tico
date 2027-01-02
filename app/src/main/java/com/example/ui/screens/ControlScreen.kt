@@ -791,7 +791,9 @@ private fun GameRowItem(
                     )
                     Text(
                         text = buildString {
-                            if (fixedStepsCount > 0) {
+                            if (fixedStepsCount == 1) {
+                                append(stringResource(R.string.fixed_route_badge_single))
+                            } else if (fixedStepsCount > 1) {
                                 append(stringResource(R.string.fixed_route_badge_format, fixedStepsCount))
                             } else {
                                 append(stringResource(R.string.profile_no_script))

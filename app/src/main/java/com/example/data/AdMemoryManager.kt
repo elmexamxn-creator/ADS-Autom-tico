@@ -26,6 +26,7 @@ data class LocalRouteStep(
     val pathPoints: String = "",
     val durationMs: Long = DEFAULT_PATH_DURATION_MS,
     val targetPackage: String = "",
+    val stepId: String = generateStepId(),
 ) {
     companion object {
         const val MIN_SIMILARITY_PERCENT = 70
@@ -34,6 +35,15 @@ data class LocalRouteStep(
         const val DEFAULT_PATH_DURATION_MS = 1_200L
         const val MIN_PATH_DURATION_MS = 250L
         const val MAX_PATH_DURATION_MS = 10_000L
+        private const val ID_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789"
+
+        fun generateStepId(): String {
+            return buildString(8) {
+                repeat(8) {
+                    append(ID_CHARS.random())
+                }
+            }
+        }
     }
 }
 
@@ -668,13 +678,14 @@ class AdMemoryManager(context: Context) {
         put("action", step.action)
         put("x", step.x)
         put("y", step.y)
-        if (step.action == "swipe") {
+        if (step.action == "swipe" || step.action == "random_tap") {
             put("x2", step.x2)
             put("y2", step.y2)
         }
         put("delay_ms", step.delayMs)
         if (step.label.isNotBlank()) put("label", step.label)
         if (step.imagePath.isNotBlank()) put("image_path", step.imagePath)
+        if (step.stepId.isNotBlank()) put("step_id", step.stepId)
         if (step.action == "find_image") {
             put(
                 "similarity_percent",
@@ -688,6 +699,9 @@ class AdMemoryManager(context: Context) {
         if (step.action == "find_text") {
             put("query_text", step.queryText.trim())
             put("optional_skip", step.optionalSkip)
+        }
+        if (step.action == "paste_text" || step.action == "copy_text") {
+            if (step.queryText.isNotBlank()) put("query_text", step.queryText.trim())
         }
         if (step.action == "path") {
             put("path_points", step.pathPoints.trim())
@@ -708,6 +722,7 @@ class AdMemoryManager(context: Context) {
         if (obj == null) return null
         val action = obj.optString("action").trim().lowercase()
         if (action.isEmpty()) return null
+        val savedId = obj.optString("step_id", "").trim()
         return LocalRouteStep(
             action = action,
             x = obj.optInt("x", 0).coerceIn(0, 1000),
@@ -725,6 +740,7 @@ class AdMemoryManager(context: Context) {
             durationMs = obj.optLong("duration_ms", LocalRouteStep.DEFAULT_PATH_DURATION_MS)
                 .coerceIn(LocalRouteStep.MIN_PATH_DURATION_MS, LocalRouteStep.MAX_PATH_DURATION_MS),
             targetPackage = obj.optString("target_package", "").trim(),
+            stepId = savedId.ifBlank { LocalRouteStep.generateStepId() },
         )
     }
 
@@ -811,6 +827,9 @@ class AdMemoryManager(context: Context) {
                         }
                     }
                     "open_app" -> "APP(${step.targetPackage})"
+                    "paste_text" -> "PASTE(\"${step.queryText.replace("\"", "")}\")"
+                    "copy_text" -> if (step.queryText.isNotBlank()) "COPY(\"${step.queryText.replace("\"", "")}\")" else "COPY()"
+                    "random_tap" -> "RAND(${step.x},${step.y},${step.x2},${step.y2})"
                     else -> step.action.uppercase()
                 }
             }
@@ -952,8 +971,57 @@ class AdMemoryManager(context: Context) {
                         result.add(LocalRouteStep(action = "swipe", x = x1, y = y1, x2 = x2, y2 = y2, delayMs = 1_200L))
                     }
 
+                    upper.startsWith("PASTE") -> {
+                        val inside = token.substringAfter("(", "").substringBeforeLast(")", "").trim().trim('"', '\'')
+                        result.add(
+                            LocalRouteStep(
+                                action = "paste_text",
+                                queryText = inside,
+                                delayMs = 1_000L,
+                                label = if (inside.isNotBlank()) "Pegar \"$inside\"" else "Pegar portapapeles",
+                            )
+                        )
+                    }
+
+                    upper.startsWith("COPY") -> {
+                        val inside = token.substringAfter("(", "").substringBeforeLast(")", "").trim().trim('"', '\'')
+                        result.add(
+                            LocalRouteStep(
+                                action = "copy_text",
+                                queryText = inside,
+                                delayMs = 1_000L,
+                                label = if (inside.isNotBlank()) "Copiar \"$inside\"" else "Copiar selección",
+                            )
+                        )
+                    }
+
+                    upper.startsWith("RAND") -> {
+                        val match = Regex(
+                            """^RAND\s*\(?\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)?$""",
+                            RegexOption.IGNORE_CASE
+                        ).find(token)
+                            ?: return Result.failure(
+                                IllegalArgumentException("RAND inválido: \"$token\" (ej. RAND(300,400,700,600))")
+                            )
+                        val x1 = match.groupValues[1].toInt().coerceIn(0, 1000)
+                        val y1 = match.groupValues[2].toInt().coerceIn(0, 1000)
+                        val x2 = match.groupValues[3].toInt().coerceIn(0, 1000)
+                        val y2 = match.groupValues[4].toInt().coerceIn(0, 1000)
+                        result.add(
+                            LocalRouteStep(
+                                action = "random_tap",
+                                x = minOf(x1, x2),
+                                y = minOf(y1, y2),
+                                x2 = maxOf(x1, x2),
+                                y2 = maxOf(y1, y2),
+                                delayMs = 1_200L,
+                                label = "Selección aleatoria",
+                            )
+                        )
+                    }
+
                     else -> return Result.failure(
-                        IllegalArgumentException("Paso no reconocido: \"$token\". Usa WAIT, BACK, HOME, RECENT_CLOSE, OCR(\"texto\"), PATH(...), APP(pkg), TAP(x,y) o SWIPE(x1,y1,x2,y2).")
+                        IllegalArgumentException("Paso no reconocido: \"$token\". Usa WAIT, BACK, HOME, RECENT_CLOSE, OCR, PATH, APP, PASTE, COPY, RAND, TAP o SWIPE.")
                     )
                 }
             }

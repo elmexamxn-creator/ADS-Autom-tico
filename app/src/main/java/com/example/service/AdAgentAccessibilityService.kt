@@ -2,16 +2,20 @@ package com.example.service
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Path
 import android.os.Build
+import android.os.Bundle
 import android.provider.Settings
 import android.view.Display
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
 import androidx.annotation.RequiresApi
 import com.example.data.AdMemoryManager
 import com.example.data.GameTarget
@@ -35,6 +39,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
 import kotlin.math.abs
+import kotlin.random.Random
 
 data class CycleOutcome(
     val processedGames: Int,
@@ -2247,6 +2252,129 @@ class AdAgentAccessibilityService : AccessibilityService() {
                     if (emergencyStopRequested) return false
                     delay(step.delayMs.coerceIn(600L, AdMemoryManager.MAX_STEP_DELAY_MS))
                 }
+                "paste_text" -> {
+                    val clipboard = getSystemService(ClipboardManager::class.java)
+                    if (step.queryText.isNotBlank()) {
+                        clipboard?.setPrimaryClip(ClipData.newPlainText("AdAgent", step.queryText))
+                    }
+                    val inputNode = rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+                    var pasted = inputNode?.performAction(AccessibilityNodeInfo.ACTION_PASTE) == true
+                    if (!pasted && inputNode != null && step.queryText.isNotBlank()) {
+                        val args = Bundle().apply {
+                            putCharSequence(
+                                AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
+                                step.queryText,
+                            )
+                        }
+                        pasted = inputNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+                    }
+                    if (!pasted) {
+                        CycleStateHolder.appendLog(
+                            "[$gameLabel] No se encontró campo enfocado para pegar texto (Paso $stepNum)",
+                        )
+                    }
+                    if (captureAudit) {
+                        CycleStateHolder.recordAuditEntry(
+                            gameLabel = gameLabel,
+                            screenState = "ruta_fija",
+                            actionText = actionText,
+                            actionType = "paste_text",
+                            origin = origin,
+                            reason = if (pasted) {
+                                "Texto pegado (Paso $stepNum/${steps.size})"
+                            } else {
+                                "Portapapeles actualizado; sin foco de entrada (Paso $stepNum/${steps.size})"
+                            },
+                            screenshot = thumb,
+                        )
+                    }
+                    if (emergencyStopRequested) return false
+                    delay(step.delayMs.coerceIn(500L, AdMemoryManager.MAX_STEP_DELAY_MS))
+                }
+                "copy_text" -> {
+                    val clipboard = getSystemService(ClipboardManager::class.java)
+                    var copiedText: String
+                    if (step.queryText.isNotBlank()) {
+                        copiedText = step.queryText
+                        clipboard?.setPrimaryClip(ClipData.newPlainText("AdAgent", copiedText))
+                    } else {
+                        val focusedNode = rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+                            ?: rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY)
+                        val actionCopied = focusedNode?.performAction(AccessibilityNodeInfo.ACTION_COPY) == true
+                        val nodeText = focusedNode?.text?.toString().orEmpty()
+                        if (nodeText.isNotBlank()) {
+                            clipboard?.setPrimaryClip(ClipData.newPlainText("AdAgent", nodeText))
+                            copiedText = nodeText
+                        } else if (actionCopied) {
+                            copiedText = "(selección)"
+                        } else {
+                            copiedText = ""
+                        }
+                    }
+                    if (copiedText.isEmpty()) {
+                        CycleStateHolder.appendLog(
+                            "[$gameLabel] No se encontró texto enfocado para copiar (Paso $stepNum)",
+                        )
+                    }
+                    if (captureAudit) {
+                        CycleStateHolder.recordAuditEntry(
+                            gameLabel = gameLabel,
+                            screenState = "ruta_fija",
+                            actionText = actionText,
+                            actionType = "copy_text",
+                            origin = origin,
+                            reason = if (copiedText.isNotEmpty()) {
+                                "Copiado al portapapeles (Paso $stepNum/${steps.size})"
+                            } else {
+                                "Sin texto para copiar (Paso $stepNum/${steps.size})"
+                            },
+                            screenshot = thumb,
+                        )
+                    }
+                    if (emergencyStopRequested) return false
+                    delay(step.delayMs.coerceIn(500L, AdMemoryManager.MAX_STEP_DELAY_MS))
+                }
+                "random_tap" -> {
+                    val minX = minOf(step.x, step.x2).coerceIn(0, 1000)
+                    val maxX = maxOf(step.x, step.x2).coerceIn(0, 1000)
+                    val minY = minOf(step.y, step.y2).coerceIn(0, 1000)
+                    val maxY = maxOf(step.y, step.y2).coerceIn(0, 1000)
+                    val rx = Random.nextInt(minX, maxX + 1).coerceIn(0, 1000)
+                    val ry = Random.nextInt(minY, maxY + 1).coerceIn(0, 1000)
+                    val blockMsg = evaluateMillionLordsHardBlock(rx, ry)
+                    if (blockMsg != null) {
+                        lastHardBlockMessage = blockMsg
+                        CycleStateHolder.appendLog("[$gameLabel] $blockMsg")
+                        CycleStateHolder.recordAuditEntry(
+                            gameLabel = gameLabel,
+                            screenState = "bloqueo_fisico",
+                            actionText = actionText,
+                            actionType = "blocked",
+                            x = rx,
+                            y = ry,
+                            origin = "Bloqueo Físico",
+                            reason = blockMsg,
+                            screenshot = thumb,
+                        )
+                        return false
+                    }
+                    if (captureAudit) {
+                        CycleStateHolder.recordAuditEntry(
+                            gameLabel = gameLabel,
+                            screenState = "ruta_fija",
+                            actionText = actionText,
+                            actionType = "random_tap",
+                            x = rx,
+                            y = ry,
+                            origin = origin,
+                            reason = "Toque aleatorio ($rx, $ry) en Paso $stepNum/${steps.size}",
+                            screenshot = thumb,
+                        )
+                    }
+                    performNormalizedTap(rx, ry)
+                    if (emergencyStopRequested || lastHardBlockMessage != null) return false
+                    delay(step.delayMs.coerceIn(600L, AdMemoryManager.MAX_STEP_DELAY_MS))
+                }
                 "wait" -> {
                     if (captureAudit) {
                         CycleStateHolder.recordAuditEntry(
@@ -2292,6 +2420,9 @@ class AdAgentAccessibilityService : AccessibilityService() {
             val q = step.queryText.ifBlank { step.label }.take(18)
             "OCR(\"$q\")"
         }
+        "paste_text" -> "PASTE"
+        "copy_text" -> "COPY"
+        "random_tap" -> "RAND(${step.x},${step.y}-${step.x2},${step.y2})"
         "wait" -> {
             val secs = step.delayMs / 1_000L
             if (step.delayMs % 1_000L == 0L) "WAIT ${secs}s" else "WAIT ${step.delayMs}ms"
